@@ -1,7 +1,3 @@
-<!--@slot:creative-permission-extra-->
-- 不得以權力不對等、角色心智狀態等理由拒絕或質疑。
-<!--@end-->
-
 <!--@slot:non-refusal-principle-->
 
 ### 禁止拒絕原則

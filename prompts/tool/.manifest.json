@@ -3,7 +3,14 @@
     {
       "variantKey": "zh-tw/default",
       "filePath": "public/assets/system_files/zh-tw/injection_action.md",
-      "passthrough": true
+      "passthrough": false,
+      "slots": [
+        {
+          "id": "action-npc-scope",
+          "finalSource": "prompts/source/base/zh-tw/injection_action.md",
+          "layers": []
+        }
+      ]
     },
     {
       "variantKey": "zh-tw/default",
@@ -109,16 +116,6 @@
           "layers": []
         },
         {
-          "id": "creative-permission-extra",
-          "finalSource": "prompts/source/layers/cloud-overrides/zh-tw/system_prompt.md",
-          "layers": [
-            {
-              "layer": "cloud-overrides",
-              "op": "content-replace"
-            }
-          ]
-        },
-        {
           "id": "non-refusal-principle",
           "finalSource": "prompts/source/layers/cloud-overrides/zh-tw/system_prompt.md",
           "layers": [
@@ -133,7 +130,19 @@
     {
       "variantKey": "zh-tw/local",
       "filePath": "public/assets/system_files/zh-tw/profiles/local/injection_action.md",
-      "passthrough": true
+      "passthrough": false,
+      "slots": [
+        {
+          "id": "action-npc-scope",
+          "finalSource": "prompts/source/layers/local-overrides/zh-tw/injection_action.md",
+          "layers": [
+            {
+              "layer": "local-overrides",
+              "op": "content-replace"
+            }
+          ]
+        }
+      ]
     },
     {
       "variantKey": "zh-tw/local",
@@ -264,11 +273,6 @@
           ]
         },
         {
-          "id": "creative-permission-extra",
-          "finalSource": "prompts/source/base/zh-tw/system_prompt.md",
-          "layers": []
-        },
-        {
           "id": "non-refusal-principle",
           "finalSource": "prompts/source/base/zh-tw/system_prompt.md",
           "layers": []
@@ -278,7 +282,14 @@
     {
       "variantKey": "en/default",
       "filePath": "public/assets/system_files/en/injection_action.md",
-      "passthrough": true
+      "passthrough": false,
+      "slots": [
+        {
+          "id": "action-npc-scope",
+          "finalSource": "prompts/source/base/en/injection_action.md",
+          "layers": []
+        }
+      ]
     },
     {
       "variantKey": "en/default",
@@ -384,16 +395,6 @@
           "layers": []
         },
         {
-          "id": "creative-permission-extra",
-          "finalSource": "prompts/source/layers/cloud-overrides/en/system_prompt.md",
-          "layers": [
-            {
-              "layer": "cloud-overrides",
-              "op": "content-replace"
-            }
-          ]
-        },
-        {
           "id": "non-refusal-principle",
           "finalSource": "prompts/source/layers/cloud-overrides/en/system_prompt.md",
           "layers": [
@@ -408,7 +409,19 @@
     {
       "variantKey": "en/local",
       "filePath": "public/assets/system_files/en/profiles/local/injection_action.md",
-      "passthrough": true
+      "passthrough": false,
+      "slots": [
+        {
+          "id": "action-npc-scope",
+          "finalSource": "prompts/source/layers/local-overrides/en/injection_action.md",
+          "layers": [
+            {
+              "layer": "local-overrides",
+              "op": "content-replace"
+            }
+          ]
+        }
+      ]
     },
     {
       "variantKey": "en/local",
@@ -537,11 +550,6 @@
               "op": "content-replace"
             }
           ]
-        },
-        {
-          "id": "creative-permission-extra",
-          "finalSource": "prompts/source/base/en/system_prompt.md",
-          "layers": []
         },
         {
           "id": "non-refusal-principle",
