@@ -1,0 +1,71 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { TestBed } from '@angular/core/testing';
+import { signal } from '@angular/core';
+import { InMemoryKVStore } from '../../testing/in-memory-kv-store';
+import { CollectionService } from '../collection.service';
+import { GameStateService } from '../game-state.service';
+import { KVStore } from '../kv/kv-store';
+import { SessionService } from '../session.service';
+import { BookRepository } from '../storage/book.repository';
+import { AutoSyncScheduler } from './auto-sync-scheduler.service';
+import { PromptCloudSyncService } from './prompt-cloud-sync.service';
+import { SnapshotService } from './snapshot.service';
+import { SyncBackendResolver } from './sync-backend-resolver.service';
+import { SyncReconciler } from './sync-reconciler.service';
+import { SyncService } from './sync.service';
+
+describe('SyncService and the current Book', () => {
+    const session = { currentBookId: signal<string | null>('b1'), loadBook: vi.fn(async () => undefined), unloadCurrentSession: vi.fn() };
+    const books = { get: vi.fn(async () => ({ lastActiveAt: 7 })), list: vi.fn(async () => []) };
+    const reconciler = { reconcileAll: vi.fn(), forcePullAll: vi.fn() };
+    let sync: SyncService;
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        session.currentBookId.set('b1');
+        reconciler.reconcileAll.mockResolvedValue({ totals: {}, downloadedBookIds: new Set(['b1']), deletedBookIds: new Set() });
+        TestBed.configureTestingModule({
+            providers: [
+                { provide: SessionService, useValue: session },
+                { provide: BookRepository, useValue: books },
+                { provide: SyncReconciler, useValue: reconciler },
+                { provide: CollectionService, useValue: { load: vi.fn(async () => undefined) } },
+                { provide: GameStateService, useValue: { status: signal('idle') } },
+                { provide: PromptCloudSyncService, useValue: { registerBackendResolver: vi.fn() } },
+                { provide: SnapshotService, useValue: { registerBackendResolver: vi.fn(), runRetentionInBackground: vi.fn() } },
+                { provide: SyncBackendResolver, useValue: { getActiveBackend: vi.fn(async () => ({ authenticate: vi.fn(async () => undefined) })) } },
+                {
+                    provide: AutoSyncScheduler,
+                    useValue: { register: vi.fn(), isActive: () => true, notifySyncCompleted: vi.fn(), recordRun: vi.fn() },
+                },
+                { provide: KVStore, useValue: new InMemoryKVStore() },
+            ],
+        });
+        sync = TestBed.inject(SyncService);
+    });
+
+    it('reloads a current Book the boot sync downloaded, saving the session first', async () => {
+        vi.spyOn(console, 'log').mockImplementation(() => undefined);
+
+        await sync.bootSync();
+
+        expect(session.loadBook).toHaveBeenCalledExactlyOnceWith('b1', true);
+        expect(sync.remoteUpdateAvailable()).toBeNull();
+    });
+
+    it('only offers a current Book a later sync downloaded', async () => {
+        await sync.syncAll();
+
+        expect(session.loadBook).not.toHaveBeenCalled();
+        expect(sync.remoteUpdateAvailable()).toEqual({ bookId: 'b1', remoteModifiedAt: 7 });
+    });
+
+    it('reloads a current Book a force pull overwrote without saving the session', async () => {
+        reconciler.forcePullAll.mockResolvedValue({ report: {}, activeBookGone: false, activeBookOverwritten: true });
+
+        await sync.forcePullAll({ skipSnapshot: true });
+
+        expect(reconciler.forcePullAll).toHaveBeenCalledWith(expect.anything(), 'b1');
+        expect(session.loadBook).toHaveBeenCalledExactlyOnceWith('b1', false);
+    });
+});

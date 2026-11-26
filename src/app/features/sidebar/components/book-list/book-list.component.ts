@@ -371,7 +371,7 @@ export class BookListComponent {
         const targetId = await firstValueFrom(ref.afterClosed());
         if (!targetId) return;
         try {
-            await this.collectionService.moveBook(book.id, targetId);
+            await this.session.moveBook(book.id, targetId);
             await this.loadBooks();
             // Accordion: surface the destination exclusively after the move.
             this.expandedIds.set(new Set([targetId]));

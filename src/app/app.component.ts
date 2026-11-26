@@ -34,6 +34,8 @@ import { AgentPanelStateService } from './core/services/file-agent/agent-panel-s
 import { DOCUMENT } from '@angular/common';
 import { EmbeddedAgentSlotService } from './shared/components/agent-console/embedded-agent-slot.service';
 
+/** The longest a Book without messages waits for the boot sync before its opening scene: the sync layer sets no timeout of its own. */
+const BOOT_SYNC_OPENING_WAIT_MS = 15000;
 
 @Component({
   selector: 'app-root',
@@ -119,20 +121,17 @@ export class AppComponent {
       .then(() => this.providerInit.initialize())
       .then(async () => {
         await this.engine.init();
-        // Boot sync runs in parallel with session.init: first paint stays fast,
-        // and SyncService internally silent-reloads the active book if remote was newer.
-        // Failures are logged inside bootSync; we don't block startup on them.
-        void this.sync.bootSync();
         await this.session.init();
-      })
-      // loadFiles must run AFTER session.init() resolves — it reads file_store
-      // and writes state.loadedFiles + saves the active book. Running it in
-      // parallel with loadBook (which clearFiles()'s + re-populates file_store)
-      // produces a race where loadFiles reads a half-populated store and then
-      // persists the truncated set back into books_store, losing files on
-      // every reload. bumpTimestamp=false: pure re-read, not a content change.
-      .then(() => this.session.loadFiles(false, false))
-      .then(() => this.engine.startSession());
+        // Re-reads the file_store that init's load filled and saves the Book as loaded; bumpTimestamp=false, as nothing changed.
+        await this.session.loadFiles(false, false);
+        // Boot sync starts after the boot load and its re-read, so its silent reload never runs into them; bootSync logs its own failures.
+        const bootSync = this.sync.bootSync();
+        // An opening scene stamps the Book newer, so a Book without messages waits for a played version the cloud may hold.
+        if (this.session.currentBookId() !== null && this.state.messages().length === 0) {
+          await this.holdOpeningFor(bootSync);
+        }
+        await this.engine.startSession();
+      });
 
     // Initialize sidebar state based on mobile
     if (this.isMobile()) {
@@ -204,6 +203,22 @@ export class AppComponent {
     { initialValue: null }
   );
 
+  /**
+   * Keeps the loading state until `bootSync` settles, at most {@link BOOT_SYNC_OPENING_WAIT_MS},
+   * then gives back the status it found unless a reload set one meanwhile.
+   */
+  private async holdOpeningFor(bootSync: Promise<void>): Promise<void> {
+    const before = this.state.status();
+    this.state.status.set('loading');
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([bootSync, new Promise<void>(resolve => { timer = setTimeout(resolve, BOOT_SYNC_OPENING_WAIT_MS); })]);
+    } finally {
+      clearTimeout(timer);
+      if (this.state.status() === 'loading') this.state.status.set(before);
+    }
+  }
+
   private handleAppUpdate(): void {
     this.appUpdateSnackRef?.dismiss();
     const ref = this.snackBar.open(
@@ -255,7 +270,7 @@ export class AppComponent {
         return;
       }
       try {
-        await this.session.loadBook(bookId, false);
+        await this.session.loadBook(bookId, true);
       } finally {
         this.sync.remoteUpdateAvailable.set(null);
       }

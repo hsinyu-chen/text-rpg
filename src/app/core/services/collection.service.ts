@@ -83,18 +83,8 @@ export class CollectionService {
         return this.create(this.formatNewGameName(profile, scenario));
     }
 
-    /**
-     * Reassigns a book to another collection. The target must exist.
-     */
-    async moveBook(bookId: string, targetCollectionId: string): Promise<void> {
-        const target = await this.repo.get(targetCollectionId);
-        if (!target) throw new Error('Target collection does not exist.');
-        const book = await this.books.get(bookId);
-        if (!book) throw new Error(`Book ${bookId} not found.`);
-        if (book.collectionId === targetCollectionId) return;
-        book.collectionId = targetCollectionId;
-        // Bump lastActiveAt so cloud sync detects this as a newer record.
-        book.lastActiveAt = Date.now();
-        await this.books.save(book);
+    /** Whether a collection `id` is stored. */
+    async exists(id: string): Promise<boolean> {
+        return (await this.repo.get(id)) !== undefined;
     }
 }

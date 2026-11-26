@@ -195,8 +195,9 @@ export class SyncService {
      * After a two-way sync: if the active book was tombstoned by another
      * device, switch to the most-recently-active remaining book (or clear
      * the session). If it was downloaded but not deleted, silently reload
-     * on boot, otherwise surface a toast — we don't wipe a user-open
-     * session under the user mid-edit.
+     * it on boot, the unload keeping the session as a copy only when it
+     * holds a message the download lacks; otherwise surface a toast — we
+     * don't wipe a user-open session under the user mid-edit.
      */
     private async handleActiveBookAfterSync(
         downloadedBookIds: Set<string>,
@@ -213,7 +214,7 @@ export class SyncService {
         if (downloadedBookIds.has(currentId)) {
             if (this.isInitialSync) {
                 console.log(`[SyncService] Post-sync: silent reload of active book ${currentId}`);
-                await this.session.loadBook(currentId, false);
+                await this.session.loadBook(currentId, true);
             } else {
                 const remote = await this.books.get(currentId);
                 this.remoteUpdateAvailable.set({
@@ -292,8 +293,8 @@ export class SyncService {
     /**
      * Active book disappeared (deleted by another device, or wiped by force-pull):
      * switch to the most-recently-active remaining book, or clear the in-memory
-     * session signals if nothing's left. `false` on unloadCurrentSession skips
-     * the auto-save that would otherwise re-create the deleted book.
+     * session signals if nothing's left. Neither step saves the session: its
+     * Book is gone on purpose.
      */
     private async fallbackToNextAvailableBook(): Promise<void> {
         const remaining = await this.books.list();

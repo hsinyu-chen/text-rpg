@@ -9,6 +9,11 @@ export const zhTW: TranslationDict = {
     ui: {
         GAME_INIT_SUCCESS: '新遊戲初始化完成！',
         GAME_INIT_FAILED: '啟動失敗：無法載入初始場景檔案。',
+        CONFLICT_COPY_NAME: '{{name}}(衝突副本)',
+        CONFLICT_COPY_SAVED: '這本書在別處有較新的版本。這個分頁的內容已另存為「{{name}}」,原本那本維持較新的版本。',
+        CONFLICT_COPY_SAVED_DELETED: '這本書已在別處刪除。這個分頁的內容已另存為「{{name}}」。',
+        BOOK_LOAD_FAILED: '這本書載入失敗,內容沒有變動。請從書單再開一次。',
+        FILE_WRITE_SESSION_CHANGED: '開著的書已經換掉,這次的檔案修改沒有寫入。',
         STATS_YAML_MALFORMED_CARRY_FORWARD: '數值檔格式有誤，已原樣帶到新的一幕；請修正後再繼續。',
         MARKER_NOT_FOUND: '❌ 存檔載入失敗：在 `{{fileName}}` 中找不到 `last_scene` 標記，或檔案內容無效。已重設載入狀態。',
         CLOSE: '關閉',

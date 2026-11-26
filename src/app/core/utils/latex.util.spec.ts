@@ -1,7 +1,25 @@
 import { describe, expect, it } from 'vitest';
-import { convertLatexToSymbols, sanitizeLatexToUnicode } from './latex.util';
+import type { ChatMessage } from '../models/types';
+import { convertLatexToSymbols, messagesWithSymbols, sanitizeLatexToUnicode } from './latex.util';
 
 describe('latex.util', () => {
+    describe('messagesWithSymbols', () => {
+        it('converts each message\'s content and part texts in copies, giving a message without parts an empty list', () => {
+            const messages: ChatMessage[] = [
+                { id: 'm1', role: 'model', content: '$\\rightarrow$', parts: [{ text: '$\\to$' }, { text: '' }] },
+                { id: 'm2', role: 'user', content: 'plain' },
+            ];
+
+            const converted = messagesWithSymbols(messages);
+
+            expect(converted).toEqual([
+                { id: 'm1', role: 'model', content: '→', parts: [{ text: '→' }, { text: '' }] },
+                { id: 'm2', role: 'user', content: 'plain', parts: [] },
+            ]);
+            expect(messages[0].content).toBe('$\\rightarrow$');
+        });
+    });
+
     describe('sanitizeLatexToUnicode — inline $...$ math', () => {
         it('strips delimiters and converts a tight $\\cmd$', () => {
             expect(sanitizeLatexToUnicode('$\\rightarrow$')).toBe('→');

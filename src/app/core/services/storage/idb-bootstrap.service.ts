@@ -95,6 +95,14 @@ export class IdbBootstrap {
     }
 }
 
+/** `work`'s result once the transaction is done; `work`'s own rejection is the one reported. */
+export async function settled<T>(tx: { readonly done: Promise<void> }, work: Promise<T>): Promise<T> {
+    tx.done.catch(() => undefined);
+    const result = await work;
+    await tx.done;
+    return result;
+}
+
 /**
  * Generic per-store CRUD helper. Each repository constructs one against the
  * IdbBootstrap handle for its own object store; the type parameters carry the

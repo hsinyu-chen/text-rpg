@@ -12,9 +12,9 @@ import { KnowledgeService } from './knowledge.service';
  *
  * Methods here are stateful (they read/write `GameStateService` signals,
  * IndexedDB, and the active LLM provider) but DO NOT touch book lifecycle.
- * SessionService wrappers add the post-load `saveCurrentSessionToBook` call
- * so cloud sync sees the change — keeping that out of here avoids a
- * circular dep back into SessionService.
+ * SessionService wrappers save the session into its Book afterwards so
+ * cloud sync sees the change — keeping that out of here avoids a circular
+ * dep back into SessionService.
  *
  * `system_files/system_prompt.md` is rejected at the boundary because
  * prompts live in `prompt_store`, not `file_store`. Any caller that
@@ -78,27 +78,20 @@ export class SessionFileService {
     }
 
     /**
-     * Loads files from disk (or just rehydrates in-memory state when
-     * `pickFolder=false`) and re-establishes KB token counts. Cleans up the
-     * remote cache if the KB hash has changed since last save.
+     * Rehydrates in-memory state from `file_store`, after syncing the
+     * already picked folder into it when `fromFolder` is set, and
+     * re-establishes KB token counts. Cleans up the remote cache if the KB
+     * hash has changed since last save. Sets status to 'loading' first, as
+     * the disk sync can be slow, and leaves it there.
      *
      * Propagates errors instead of swallowing them — the SessionService
      * wrapper owns final status handling AND gates the post-load Book save
      * on success. Catching here would let the wrapper persist a half-loaded
      * state to the Book (and via cloud sync, to remote storage).
      */
-    async loadFilesIntoState(pickFolder = true): Promise<void> {
-        if (pickFolder) {
-            // selectDirectory pops the OS picker — keep status idle so the
-            // dialog isn't competing with a loading indicator. Once the user
-            // picks, the disk-sync can be slow, so flip to loading before it
-            // runs rather than after.
-            await this.fileSystem.selectDirectory();
-            this.state.status.set('loading');
-            await this.fileSystem.syncDiskToDb();
-        } else {
-            this.state.status.set('loading');
-        }
+    async loadFilesIntoState(fromFolder: boolean): Promise<void> {
+        this.state.status.set('loading');
+        if (fromFolder) await this.fileSystem.syncDiskToDb();
 
         const files = await this.fileSystem.loadInitialFiles();
         const contentMap = new Map<string, string>();

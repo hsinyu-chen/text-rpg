@@ -1,3 +1,5 @@
+import type { ChatMessage } from '../models/types';
+
 export interface ContentViolation {
   type: string;
   line: number;
@@ -102,6 +104,18 @@ export function repairCorruptedLatex(text: string): string {
 export function convertLatexToSymbols(text: string): string {
   if (!text) return text;
   return sanitizeLatexToUnicode(repairCorruptedLatex(text));
+}
+
+/** Copies of `messages` with each content and part text through {@link convertLatexToSymbols}, as a Book or an export stores them. */
+export function messagesWithSymbols(messages: readonly ChatMessage[]): ChatMessage[] {
+  return messages.map(m => ({
+    ...m,
+    content: convertLatexToSymbols(m.content),
+    parts: m.parts?.map(p => ({
+      ...p,
+      text: p.text ? convertLatexToSymbols(p.text) : p.text
+    })) || []
+  }));
 }
 
 // ── Detection / validation ─────────────────────────────────────────────────────

@@ -1,0 +1,204 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { TestBed } from '@angular/core/testing';
+import { signal } from '@angular/core';
+import { MatDialog } from '@angular/material/dialog';
+import { MatSnackBar } from '@angular/material/snack-bar';
+import { SwUpdate } from '@angular/service-worker';
+import { NEVER, Subject } from 'rxjs';
+import { AppComponent } from './app.component';
+import type { ChatMessage } from './core/models/types';
+import { I18nService } from './core/i18n';
+import { AppConfigStore } from './core/services/app-config-store';
+import { BackgroundFetchService } from './core/services/background-fetch.service';
+import { BridgeService } from './core/services/dev/bridge.service';
+import { AgentPanelStateService } from './core/services/file-agent/agent-panel-state.service';
+import { GameEngineService } from './core/services/game-engine.service';
+import { GameStateService } from './core/services/game-state.service';
+import { IdleService } from './core/services/idle.service';
+import { LLMProviderInitService } from './core/services/llm-provider-init.service';
+import { LoadingService } from './core/services/loading.service';
+import { MigrationService } from './core/services/migration.service';
+import { SessionService } from './core/services/session.service';
+import { SyncProviderInitService } from './core/services/sync/sync-provider-init.service';
+import { SyncService } from './core/services/sync/sync.service';
+import { WakeLockService } from './core/services/wake-lock.service';
+import { WINDOW } from './core/tokens/window.token';
+import { EmbeddedAgentSlotService } from './shared/components/agent-console/embedded-agent-slot.service';
+
+// Resolving the template's deferred screensavers imports Phaser, which draws on a canvas jsdom does not have.
+vi.mock('phaser', () => ({ default: { Scene: class {} } }));
+
+type Step = 'init' | 'loadFiles' | 'bootSync' | 'startSession';
+
+function deferred() {
+    let resolve!: () => void;
+    const promise = new Promise<void>(r => { resolve = r; });
+    return { promise, resolve };
+}
+
+/** Lets every pending promise reaction run. */
+const flush = () => new Promise<void>(resolve => setTimeout(resolve));
+
+/**
+ * Creates the shell over stubs: each boot step records its name when called and
+ * resolves as `steps` says (at once by default); the current Book and its messages
+ * are what the boot load left.
+ */
+async function create(opts: { steps?: Partial<Record<Step, () => Promise<void>>>; currentBookId?: string | null; messages?: ChatMessage[]; status?: string } = {}) {
+    const order: Step[] = [];
+    const step = (name: Step) => vi.fn(async () => {
+        order.push(name);
+        await opts.steps?.[name]?.();
+    });
+    const session = {
+        init: step('init'),
+        loadFiles: step('loadFiles'),
+        loadBook: vi.fn(async () => undefined),
+        currentBookId: signal<string | null>(opts.currentBookId === undefined ? 'b1' : opts.currentBookId),
+    };
+    const engine = { init: vi.fn(async () => undefined), startSession: step('startSession') };
+    const sync = { bootSync: step('bootSync'), remoteUpdateAvailable: signal<{ bookId: string; remoteModifiedAt: number } | null>(null) };
+    const status = signal(opts.status ?? 'idle');
+    const state = { status, messages: signal<ChatMessage[]>(opts.messages ?? []) };
+    const snackBar = { open: vi.fn() };
+
+    TestBed.overrideComponent(AppComponent, { set: { template: '', imports: [] } });
+    TestBed.configureTestingModule({
+        providers: [
+            { provide: GameEngineService, useValue: engine },
+            { provide: GameStateService, useValue: state },
+            { provide: AgentPanelStateService, useValue: { embedded: signal(false), isOpen: signal(false) } },
+            { provide: EmbeddedAgentSlotService, useValue: { set: vi.fn(), get: vi.fn() } },
+            { provide: AppConfigStore, useValue: {} },
+            { provide: SessionService, useValue: session },
+            { provide: LoadingService, useValue: { show: vi.fn(), hide: vi.fn() } },
+            { provide: MatDialog, useValue: {} },
+            { provide: MatSnackBar, useValue: snackBar },
+            { provide: I18nService, useValue: { translate: (k: string) => k } },
+            { provide: LLMProviderInitService, useValue: { initialize: vi.fn(async () => undefined) } },
+            { provide: SyncProviderInitService, useValue: { initialize: vi.fn() } },
+            { provide: SyncService, useValue: sync },
+            { provide: IdleService, useValue: {} },
+            { provide: WakeLockService, useValue: {} },
+            { provide: BackgroundFetchService, useValue: { install: vi.fn() } },
+            { provide: BridgeService, useValue: {} },
+            { provide: SwUpdate, useValue: { versionUpdates: NEVER, activateUpdate: vi.fn() } },
+            { provide: WINDOW, useValue: { location: { reload: vi.fn() } } },
+            { provide: MigrationService, useValue: { runMigrations: vi.fn(async () => undefined) } },
+        ],
+    });
+    // The template's @defer block makes the component's metadata async.
+    await TestBed.compileComponents();
+    const setStatus = vi.spyOn(status, 'set');
+    TestBed.createComponent(AppComponent);
+    return { order, session, engine, sync, state, snackBar, setStatus };
+}
+
+describe('AppComponent startup', () => {
+    afterEach(() => {
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+    });
+
+    it('starts the boot sync once session.init and loadFiles(false, false) have both resolved', async () => {
+        const init = deferred();
+        const loadFiles = deferred();
+        const shell = await create({ steps: { init: () => init.promise, loadFiles: () => loadFiles.promise } });
+
+        await flush();
+        expect(shell.order).toEqual(['init']);
+
+        init.resolve();
+        await flush();
+        expect(shell.order).toEqual(['init', 'loadFiles']);
+        expect(shell.session.loadFiles).toHaveBeenCalledWith(false, false);
+
+        loadFiles.resolve();
+        await flush();
+        expect(shell.order).toEqual(['init', 'loadFiles', 'bootSync', 'startSession']);
+    });
+
+    it('holds the opening of a Book without messages, loading, until the boot sync is done', async () => {
+        const bootSync = deferred();
+        const shell = await create({ steps: { bootSync: () => bootSync.promise } });
+
+        await flush();
+        expect(shell.order).toEqual(['init', 'loadFiles', 'bootSync']);
+        expect(shell.state.status()).toBe('loading');
+
+        bootSync.resolve();
+        await flush();
+        expect(shell.order).toEqual(['init', 'loadFiles', 'bootSync', 'startSession']);
+        expect(shell.state.status()).toBe('idle');
+    });
+
+    it('gives back the error status the file re-read left once the hold ends', async () => {
+        const bootSync = deferred();
+        const shell = await create({ status: 'error', steps: { bootSync: () => bootSync.promise } });
+
+        await flush();
+        expect(shell.state.status()).toBe('loading');
+
+        bootSync.resolve();
+        await flush();
+        expect(shell.engine.startSession).toHaveBeenCalledOnce();
+        expect(shell.state.status()).toBe('error');
+    });
+
+    it('keeps the status a reload set while the hold lasted', async () => {
+        const bootSync = deferred();
+        const shell = await create({ status: 'error', steps: { bootSync: () => bootSync.promise } });
+
+        await flush();
+        shell.state.status.set('idle');
+        bootSync.resolve();
+        await flush();
+
+        expect(shell.state.status()).toBe('idle');
+    });
+
+    it('opens a Book without messages after 15 seconds when the boot sync does not end', async () => {
+        vi.useFakeTimers();
+        const shell = await create({ steps: { bootSync: () => new Promise<void>(() => undefined) } });
+
+        await vi.advanceTimersByTimeAsync(0);
+        expect(shell.order).toEqual(['init', 'loadFiles', 'bootSync']);
+        expect(shell.state.status()).toBe('loading');
+
+        await vi.advanceTimersByTimeAsync(14_999);
+        expect(shell.engine.startSession).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(1);
+        expect(shell.engine.startSession).toHaveBeenCalledOnce();
+        expect(shell.state.status()).toBe('idle');
+    });
+
+    it.each<[string, { currentBookId: string | null; messages: ChatMessage[] }]>([
+        ['a Book with messages', { currentBookId: 'b1', messages: [{ id: 'm1', role: 'model', content: 's' }] }],
+        ['no current Book', { currentBookId: null, messages: [] }],
+    ])('opens %s without waiting for the boot sync or setting the loading state', async (_case, boot) => {
+        const shell = await create({ ...boot, steps: { bootSync: () => new Promise<void>(() => undefined) } });
+
+        await flush();
+
+        expect(shell.order).toEqual(['init', 'loadFiles', 'bootSync', 'startSession']);
+        expect(shell.setStatus).not.toHaveBeenCalledWith('loading');
+    });
+});
+
+describe('AppComponent newer cloud version', () => {
+    it('loads the Book, saving the session first, when the prompt\'s action is pressed', async () => {
+        const shell = await create();
+        const action = new Subject<void>();
+        shell.snackBar.open.mockReturnValue({ onAction: () => action, afterDismissed: () => NEVER, dismiss: vi.fn() });
+        await flush();
+
+        shell.sync.remoteUpdateAvailable.set({ bookId: 'b2', remoteModifiedAt: 5 });
+        TestBed.tick();
+        expect(shell.snackBar.open).toHaveBeenCalledWith('app.cloudNewerVersion', 'app.loadAction', { duration: 0 });
+
+        action.next();
+        await flush();
+        expect(shell.session.loadBook).toHaveBeenCalledExactlyOnceWith('b2', true);
+    });
+});

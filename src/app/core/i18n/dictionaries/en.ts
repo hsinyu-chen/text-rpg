@@ -9,6 +9,11 @@ export const en: TranslationDict = {
     ui: {
         GAME_INIT_SUCCESS: 'New game initialized!',
         GAME_INIT_FAILED: 'Startup Failed: Unable to load initial scene files.',
+        CONFLICT_COPY_NAME: '{{name}} (conflict copy)',
+        CONFLICT_COPY_SAVED: 'This Book has a newer version from elsewhere. What this tab had is saved as "{{name}}"; the original keeps the newer version.',
+        CONFLICT_COPY_SAVED_DELETED: 'This Book was deleted elsewhere. What this tab had is saved as "{{name}}".',
+        BOOK_LOAD_FAILED: 'This Book failed to load; its content is unchanged. Open it again from the Book list.',
+        FILE_WRITE_SESSION_CHANGED: 'The open Book changed before this file edit was written; nothing was saved.',
         STATS_YAML_MALFORMED_CARRY_FORWARD: 'The stats file has a format error and was carried into the new act verbatim; please fix it before continuing.',
         MARKER_NOT_FOUND: '❌ Save Load Failed: Could not find `last_scene` marker in `{{fileName}}`, or file content is invalid. Loading status reset.',
         CLOSE: 'Close',
