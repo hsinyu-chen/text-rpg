@@ -222,7 +222,7 @@ describe('SessionService', () => {
         it('leaves a stale stored Book alone, with no copy, when the writer leaves it: the boot re-read and the unload', async () => {
             writer.write.mockResolvedValue({ kind: 'left' });
 
-            await service.loadFiles(false, false);
+            await service.loadFiles('stored', false);
 
             expect(writer.write).toHaveBeenLastCalledWith('old', 1, { bumpTimestamp: false, onStale: 'copyIfOwn' });
             expect(service.currentBookId()).toBe('old');
@@ -392,7 +392,7 @@ describe('SessionService', () => {
             const read = deferred<void>();
             sessionFile.loadFilesIntoState.mockReturnValueOnce(read.promise);
 
-            const reread = service.loadFiles(false, false);
+            const reread = service.loadFiles('stored', false);
             const load = service.loadBook('next', false);
             await flush();
             expect(books.get).not.toHaveBeenCalled();
@@ -408,7 +408,7 @@ describe('SessionService', () => {
             books.get.mockReturnValueOnce(target.promise);
 
             const load = service.loadBook('next', false);
-            const reread = service.loadFiles(false, false);
+            const reread = service.loadFiles('stored', false);
             await flush();
             expect(sessionFile.loadFilesIntoState).not.toHaveBeenCalled();
 
@@ -419,26 +419,27 @@ describe('SessionService', () => {
         });
 
         it('opens the folder picker at once, outside the queue, and reads the picked folder once the queue reaches it', async () => {
-            const target = deferred<Book | undefined>();
-            books.get.mockReturnValueOnce(target.promise);
+            await openBook(stored.get('next')!);
+            const first = deferred<SessionWrite>();
+            writer.write.mockReturnValueOnce(first.promise);
 
-            const load = service.loadBook('next', false);
-            const reread = service.loadFiles(true, true);
+            const save = service.saveCurrentSessionToBook();
+            const reread = service.loadFiles('pickFolder', true);
             await flush();
             expect(fileSystem.selectDirectory).toHaveBeenCalledOnce();
             expect(sessionFile.loadFilesIntoState).not.toHaveBeenCalled();
 
-            target.resolve(stored.get('next'));
-            await Promise.all([load, reread]);
+            first.resolve({ kind: 'written', lastActiveAt: 7 });
+            await Promise.all([save, reread]);
             expect(sessionFile.loadFilesIntoState).toHaveBeenCalledWith(true);
-            expect(writer.write).toHaveBeenCalledWith('next', 3, { bumpTimestamp: true, onStale: 'copy' });
+            expect(writer.write).toHaveBeenLastCalledWith('next', 7, { bumpTimestamp: true, onStale: 'copy' });
         });
 
         it('queues nothing and leaves the error status when the folder picker fails', async () => {
             fileSystem.selectDirectory.mockRejectedValueOnce(new Error('AbortError'));
             vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
-            await service.loadFiles(true, true);
+            await expect(service.loadFiles('pickFolder', true)).resolves.toBe('failed');
 
             expect(sessionFile.loadFilesIntoState).not.toHaveBeenCalled();
             expect(state.status()).toBe('error');
@@ -529,6 +530,101 @@ describe('SessionService', () => {
         });
     });
 
+    describe('loadFiles', () => {
+        beforeEach(async () => {
+            await openBook(book({ messages: [model('m1')] }));
+            stored.set('next', book({ id: 'next', lastActiveAt: 3 }));
+        });
+
+        it.each<[string, 'stored' | 'folder' | 'pickFolder', boolean, boolean]>([
+            ['re-reads file_store', 'stored', false, false],
+            ['reads the folder already picked', 'folder', false, true],
+            ['opens the picker, then reads the picked folder', 'pickFolder', true, true],
+        ])('%s and saves the Book', async (_case, from, picks, fromFolder) => {
+            await expect(service.loadFiles(from, true)).resolves.toBe('loaded');
+
+            expect(fileSystem.selectDirectory).toHaveBeenCalledTimes(picks ? 1 : 0);
+            expect(sessionFile.loadFilesIntoState).toHaveBeenCalledExactlyOnceWith(fromFolder);
+            expect(writer.write).toHaveBeenCalledExactlyOnceWith('old', 1, { bumpTimestamp: true, onStale: 'copy' });
+        });
+
+        it('answers failed when reading the files fails', async () => {
+            sessionFile.loadFilesIntoState.mockRejectedValueOnce(new Error('NotAllowedError'));
+            vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+            await expect(service.loadFiles('folder', true)).resolves.toBe('failed');
+
+            expect(writer.write).not.toHaveBeenCalled();
+            expect(state.status()).toBe('error');
+        });
+
+        it('reads and writes nothing and says so when another Book is current by the time a load given the session reaches the queue', async () => {
+            const session = service.mark();
+            await service.loadBook('next', false);
+            vi.clearAllMocks();
+
+            await expect(service.loadFiles('folder', true, session)).resolves.toBe('sessionChanged');
+
+            expect(sessionFile.loadFilesIntoState).not.toHaveBeenCalled();
+            expect(files.save).not.toHaveBeenCalled();
+            expect(writer.write).not.toHaveBeenCalled();
+            expect(snackBar.open).toHaveBeenCalledExactlyOnceWith('ui.FOLDER_LOAD_SESSION_CHANGED', 'ui.CLOSE', { duration: 5000 });
+            expect(service.currentBookId()).toBe('next');
+        });
+
+        it('reads and writes nothing when the session was unloaded since its mark', async () => {
+            const session = service.mark();
+            await service.unloadCurrentSession(false);
+
+            await expect(service.loadFiles('folder', true, session)).resolves.toBe('sessionChanged');
+
+            expect(sessionFile.loadFilesIntoState).not.toHaveBeenCalled();
+            expect(snackBar.open).toHaveBeenCalledWith('ui.FOLDER_LOAD_SESSION_CHANGED', 'ui.CLOSE', { duration: 5000 });
+        });
+
+        it('reads and writes nothing when another Book is opened while the folder picker is open', async () => {
+            const picked = deferred<void>();
+            fileSystem.selectDirectory.mockReturnValueOnce(picked.promise);
+
+            const loading = service.loadFiles('pickFolder', true);
+            await flush();
+            await service.loadBook('next', false);
+            vi.clearAllMocks();
+            picked.resolve();
+
+            await expect(loading).resolves.toBe('sessionChanged');
+            expect(sessionFile.loadFilesIntoState).not.toHaveBeenCalled();
+            expect(writer.write).not.toHaveBeenCalled();
+            expect(snackBar.open).toHaveBeenCalledExactlyOnceWith('ui.FOLDER_LOAD_SESSION_CHANGED', 'ui.CLOSE', { duration: 5000 });
+        });
+
+        it('re-reads file_store into the session that is current when it reaches the queue', async () => {
+            const target = deferred<Book | undefined>();
+            books.get.mockReturnValueOnce(target.promise);
+
+            const load = service.loadBook('next', false);
+            const reread = service.loadFiles('stored', false);
+            target.resolve(stored.get('next'));
+
+            await expect(reread).resolves.toBe('loaded');
+            await load;
+            expect(writer.write).toHaveBeenLastCalledWith('next', 3, { bumpTimestamp: false, onStale: 'copyIfOwn' });
+        });
+
+        it('loads into the copy the session was kept as since its mark', async () => {
+            const session = service.mark();
+            vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+            writer.write.mockResolvedValueOnce({ kind: 'conflict', book: book({ messages: [model('m1')] }), stored: book({ lastActiveAt: 5 }) });
+            await service.saveCurrentSessionToBook();
+            const copyId = service.currentBookId();
+
+            await expect(service.loadFiles('folder', true, session)).resolves.toBe('loaded');
+
+            expect(sessionFile.loadFilesIntoState).toHaveBeenCalledWith(true);
+            expect(writer.write).toHaveBeenLastCalledWith(copyId, expect.any(Number), { bumpTimestamp: true, onStale: 'copy' });
+        });
+    });
+
     describe('startEmptySession', () => {
         it('bases the next save on the version of the Book it created', async () => {
             vi.spyOn(Date, 'now').mockReturnValue(300);
@@ -585,7 +681,7 @@ describe('SessionService', () => {
                 expect(books.update).not.toHaveBeenCalled();
                 expect(stored.get('old')).toBe(original);
 
-                await service.loadFiles(false, false);
+                await service.loadFiles('stored', false);
                 expect(writer.write).not.toHaveBeenCalled();
 
                 service.currentBookId.set('old');

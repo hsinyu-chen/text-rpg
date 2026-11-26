@@ -14,6 +14,7 @@ export const en: TranslationDict = {
         CONFLICT_COPY_SAVED_DELETED: 'This Book was deleted elsewhere. What this tab had is saved as "{{name}}".',
         BOOK_LOAD_FAILED: 'This Book failed to load; its content is unchanged. Open it again from the Book list.',
         FILE_WRITE_SESSION_CHANGED: 'The open Book changed before this file edit was written; nothing was saved.',
+        FOLDER_LOAD_SESSION_CHANGED: 'The open Book changed before the folder was loaded; nothing was loaded.',
         STATS_YAML_MALFORMED_CARRY_FORWARD: 'The stats file has a format error and was carried into the new act verbatim; please fix it before continuing.',
         MARKER_NOT_FOUND: '❌ Save Load Failed: Could not find `last_scene` marker in `{{fileName}}`, or file content is invalid. Loading status reset.',
         CLOSE: 'Close',

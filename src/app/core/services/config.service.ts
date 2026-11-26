@@ -108,7 +108,7 @@ export class ConfigService {
         // bumpTimestamp=false: language is a UI concern, not a KB content
         // change, so sync should not treat it as a reason to re-upload the book.
         if (genConfig.outputLanguage !== undefined) {
-            await this.session.loadFiles(false, false);
+            await this.session.loadFiles('stored', false);
             await this.injection.loadDynamicInjectionSettings();
         }
     }

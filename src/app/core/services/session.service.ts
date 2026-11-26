@@ -93,6 +93,17 @@ function holdsCacheMetadata(stats: Book['stats']): boolean {
     return !!(stats.kbCacheName || stats.kbCacheExpireTime || stats.kbCacheTokens || stats.kbCacheHash);
 }
 
+/** Where {@link SessionService.loadFiles} reads the Book's files from: `file_store` as stored, the folder already picked, or a folder the picker opens for. */
+export type FileSource = 'stored' | 'folder' | 'pickFolder';
+
+/** What {@link SessionService.loadFiles} did: loaded the files, left them because the session it was asked for is no longer current, or failed to read or save them. */
+export type FileLoadOutcome = 'loaded' | 'sessionChanged' | 'failed';
+
+/** The session as {@link SessionService.mark} took it; a kept copy leaves it current. */
+export interface SessionMark {
+    readonly generation: number;
+}
+
 /** What the player entered for a new game; each value fills its `<!uc_…>` tag in the scenario's files. */
 interface NewGameProfile {
     name: string;
@@ -1027,7 +1038,7 @@ export class SessionService {
         this.state.status.set('loading');
         try {
             await this.sessionFile.writeFilesToStorage(files);
-            await this.loadFiles(false, true);
+            await this.loadFiles('stored', true);
         } catch (err) {
             console.error('[SessionService] Import failed', err);
             throw err;
@@ -1070,13 +1081,23 @@ export class SessionService {
         throw new Error(this.i18n.translate('ui.FILE_WRITE_SESSION_CHANGED'));
     }
 
+    /** The current session, for a {@link loadFiles} that must not run on a session opened after it. */
+    mark(): SessionMark {
+        return { generation: this.generation };
+    }
+
     /**
-     * Loads files from a directory and initializes the Knowledge Base, then
+     * Loads the Book's files from `from` and initializes the Knowledge Base, then
      * persists into the active Book, when there is one, so cloud sync sees
      * the load. Callers that re-read files without a real content change (e.g. language
      * toggle) pass bumpTimestamp=false so sync isn't woken up for nothing.
-     * The folder picker opens at once; reading the files and saving run once
-     * every earlier switch and save has settled.
+     * `'pickFolder'` opens the folder picker at once; reading the files and saving
+     * run once every earlier switch and save has settled.
+     *
+     * Given `session`, or for `'pickFolder'` the session at the call, the load runs
+     * only while that session is still the current one; otherwise it reads and
+     * writes nothing and tells the user. `'stored'` without a mark loads into
+     * whichever session is current by then.
      *
      * The try/catch blocks are load-bearing: they preserve the
      * swallow-and-set-error-status contract callers depend on (app.component
@@ -1084,30 +1105,45 @@ export class SessionService {
      * they gate the Book persistence on a successful load so a half-loaded
      * state never ships to cloud sync.
      */
-    async loadFiles(pickFolder = true, bumpTimestamp = false): Promise<void> {
-        if (pickFolder) {
+    async loadFiles(from: FileSource, bumpTimestamp: boolean, session?: SessionMark): Promise<FileLoadOutcome> {
+        let mark = session;
+        if (from === 'pickFolder') {
+            mark ??= this.mark();
             try {
                 // Before the loading state, so the OS picker isn't competing with a loading indicator.
                 await this.fileSystem.selectDirectory();
             } catch (e) {
                 console.error(e);
                 this.state.status.set('error');
-                return;
+                return 'failed';
             }
         }
-        await this.serial(() => this.reloadFiles(pickFolder, bumpTimestamp));
+        return this.serial(async () => {
+            if (mark && mark.generation !== this.generation) {
+                this.snackBar.open(
+                    this.i18n.translate('ui.FOLDER_LOAD_SESSION_CHANGED'),
+                    this.i18n.translate('ui.CLOSE'),
+                    { duration: 5000 },
+                );
+                return 'sessionChanged';
+            }
+            return this.reloadFiles(from !== 'stored', bumpTimestamp);
+        });
     }
 
-    private async reloadFiles(fromFolder: boolean, bumpTimestamp: boolean): Promise<void> {
+    /** `'loaded'` once the files are read and, with a current Book, the session's save has run; `'failed'` when either threw. */
+    private async reloadFiles(fromFolder: boolean, bumpTimestamp: boolean): Promise<'loaded' | 'failed'> {
         try {
             await this.sessionFile.loadFilesIntoState(fromFolder);
             if (this.currentBookId()) {
                 await this.saveSession(bumpTimestamp);
             }
             this.state.status.set('idle');
+            return 'loaded';
         } catch (e) {
             console.error(e);
             this.state.status.set('error');
+            return 'failed';
         }
     }
 

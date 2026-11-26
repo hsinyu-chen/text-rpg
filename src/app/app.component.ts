@@ -123,7 +123,7 @@ export class AppComponent {
         await this.engine.init();
         await this.session.init();
         // Re-reads the file_store that init's load filled and saves the Book as loaded; bumpTimestamp=false, as nothing changed.
-        await this.session.loadFiles(false, false);
+        await this.session.loadFiles('stored', false);
         // Boot sync starts after the boot load and its re-read, so its silent reload never runs into them; bootSync logs its own failures.
         const bootSync = this.sync.bootSync();
         // An opening scene stamps the Book newer, so a Book without messages waits for a played version the cloud may hold.

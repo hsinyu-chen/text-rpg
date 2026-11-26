@@ -100,7 +100,7 @@ describe('AppComponent startup', () => {
         vi.restoreAllMocks();
     });
 
-    it('starts the boot sync once session.init and loadFiles(false, false) have both resolved', async () => {
+    it('starts the boot sync once session.init and loadFiles(\'stored\', false) have both resolved', async () => {
         const init = deferred();
         const loadFiles = deferred();
         const shell = await create({ steps: { init: () => init.promise, loadFiles: () => loadFiles.promise } });
@@ -111,7 +111,7 @@ describe('AppComponent startup', () => {
         init.resolve();
         await flush();
         expect(shell.order).toEqual(['init', 'loadFiles']);
-        expect(shell.session.loadFiles).toHaveBeenCalledWith(false, false);
+        expect(shell.session.loadFiles).toHaveBeenCalledWith('stored', false);
 
         loadFiles.resolve();
         await flush();

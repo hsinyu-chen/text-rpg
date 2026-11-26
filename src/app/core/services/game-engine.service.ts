@@ -5,7 +5,7 @@ import { MatSnackBar } from '@angular/material/snack-bar';
 import { GameStateService } from './game-state.service';
 import { ChatHistoryService } from './chat-history.service';
 import { CacheManagerService } from './cache-manager.service';
-import { SessionService } from './session.service';
+import { SessionService, type FileLoadOutcome, type FileSource } from './session.service';
 import { ContextBuilderService, BuildContext } from './context-builder.service';
 import { ConfigService } from './config.service';
 import { AppConfigStore, AppConfigShape } from './app-config-store';
@@ -572,15 +572,15 @@ export class GameEngineService {
     saveCurrentSessionToBook() { return this.session.saveCurrentSessionToBook(); }
 
     /**
-     * Loads files from a directory and initializes the Knowledge Base.
+     * Loads the Book's files from `from` and initializes the Knowledge Base.
      * Defaults to bumpTimestamp=true: callers reaching the engine layer are
      * user-driven actions (button click, post-LLM-update reload, folder pick),
      * which represent real KB-content change. Programmatic re-reads that are
      * NOT a real change (startup hydration, language toggle) call
      * session.loadFiles directly with bumpTimestamp=false instead.
      */
-    loadFiles(pickFolder = true, bumpTimestamp = true) {
-        return this.session.loadFiles(pickFolder, bumpTimestamp);
+    loadFiles(from: FileSource = 'pickFolder', bumpTimestamp = true): Promise<FileLoadOutcome> {
+        return this.session.loadFiles(from, bumpTimestamp);
     }
 
     /** Completely wipes all local game progress. */
