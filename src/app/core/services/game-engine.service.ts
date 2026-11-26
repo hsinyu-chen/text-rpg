@@ -171,7 +171,8 @@ export class GameEngineService {
                 });
             }
         } catch (e: unknown) {
-            await this.handleTurnError(e);
+            // Every failure here leaves an error message in place of the turn's reply, so no turn happened.
+            await this.handleTurnError(e, { bumpTimestamp: false });
         }
     }
 
@@ -203,7 +204,8 @@ export class GameEngineService {
             const needInit = await this.multiAgentSave.run(userText);
             if (needInit) await this.startSession();
         } catch (e: unknown) {
-            await this.handleTurnError(e);
+            // The save may have written part of its files already: a content change.
+            await this.handleTurnError(e, { bumpTimestamp: true });
         }
     }
 
@@ -439,8 +441,13 @@ export class GameEngineService {
         );
     }
 
-    /** Catches errors thrown anywhere in phases 3-tail. AbortError is the silent path. */
-    private async handleTurnError(e: unknown): Promise<void> {
+    /**
+     * Catches errors thrown anywhere in phases 3-tail. AbortError is the silent path.
+     * Any other error is written into history and the Book saved as `save` says: a
+     * failure that left no content change behind saves without stamping the Book,
+     * so sync does not take the error for a newer version.
+     */
+    private async handleTurnError(e: unknown, save: { bumpTimestamp: boolean }): Promise<void> {
         this.currentAbortController = null;
         if (e instanceof Error && e.name === 'AbortError') {
             console.log('[GameEngine] Generation aborted.');
@@ -480,7 +487,7 @@ export class GameEngineService {
         // local try/catch keeps a save failure here from re-throwing out of
         // an already-running error handler.
         try {
-            await this.session.saveCurrentSessionToBook();
+            await this.session.saveCurrentSessionToBook(save);
         } catch (err) {
             console.error('[GameEngine] saveCurrentSessionToBook in error path failed:', err);
         }
