@@ -303,4 +303,5 @@ export interface S3Config {
     secretAccessKey: string;
     prefix?: string;           // optional path prefix within the bucket
     forcePathStyle?: boolean;  // true for SeaweedFS / MinIO; default true
+    extraOrigins?: string[];   // origins the bucket's CORS rules allow besides this app's, each scheme://host[:port]
 }

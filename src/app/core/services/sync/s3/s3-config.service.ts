@@ -9,7 +9,9 @@ const LS_S3 = {
     accessKeyId: 'sync_s3_access_key',
     secretAccessKey: 'sync_s3_secret_key',
     prefix: 'sync_s3_prefix',
-    forcePathStyle: 'sync_s3_path_style'
+    forcePathStyle: 'sync_s3_path_style',
+    /** One origin per line. */
+    extraOrigins: 'sync_s3_extra_origins'
 } as const;
 
 /**
@@ -42,6 +44,8 @@ export class S3ConfigService {
             if (config.prefix) this.kv.set(LS_S3.prefix, config.prefix);
             else this.kv.remove(LS_S3.prefix);
             this.kv.set(LS_S3.forcePathStyle, String(config.forcePathStyle ?? true));
+            if (config.extraOrigins?.length) this.kv.set(LS_S3.extraOrigins, config.extraOrigins.join('\n'));
+            else this.kv.remove(LS_S3.extraOrigins);
         } else {
             for (const k of Object.values(LS_S3)) this.kv.remove(k);
         }
@@ -54,6 +58,7 @@ export class S3ConfigService {
         const accessKeyId = this.kv.get(LS_S3.accessKeyId);
         const secretAccessKey = this.kv.get(LS_S3.secretAccessKey);
         if (!endpoint || !bucket || !accessKeyId || !secretAccessKey) return null;
+        const extraOrigins = this.kv.get(LS_S3.extraOrigins);
         return {
             endpoint,
             region: this.kv.get(LS_S3.region) || 'us-east-1',
@@ -61,7 +66,8 @@ export class S3ConfigService {
             accessKeyId,
             secretAccessKey,
             prefix: this.kv.get(LS_S3.prefix) || undefined,
-            forcePathStyle: this.kv.get(LS_S3.forcePathStyle) !== 'false'
+            forcePathStyle: this.kv.get(LS_S3.forcePathStyle) !== 'false',
+            extraOrigins: extraOrigins ? extraOrigins.split('\n') : undefined
         };
     }
 }

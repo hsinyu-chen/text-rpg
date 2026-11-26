@@ -3,10 +3,12 @@ import type {
     S3Client,
     GetBucketCorsCommandOutput
 } from '@aws-sdk/client-s3';
+import { I18nService } from '@app/core/i18n';
 import { WINDOW } from '@app/core/tokens/window.token';
 import { S3Config } from '../sync.types';
 import { META_LAST_ACTIVE } from '../layout/sync-paths';
 import { S3ConfigService } from './s3-config.service';
+import { corsRulesToWrite, withCorsHint } from './s3-cors.util';
 
 type AwsSdk = typeof import('@aws-sdk/client-s3');
 
@@ -25,6 +27,7 @@ type AwsSdk = typeof import('@aws-sdk/client-s3');
 export class S3ClientService {
     private readonly cfg = inject(S3ConfigService);
     private readonly win = inject(WINDOW);
+    private readonly i18n = inject(I18nService);
 
     /** Lazily-imported AWS SDK module. `import type` only at top; runtime
      *  `import()` happens on first `initAsync()`. */
@@ -32,6 +35,7 @@ export class S3ClientService {
     private client: S3Client | null = null;
     private bucket = '';
     private prefix = '';
+    private extraOrigins: readonly string[] = [];
     private corsAttempted = false;
     private corsOk = false;
     private fingerprint = '';
@@ -82,18 +86,39 @@ export class S3ClientService {
         this.client?.destroy();
         this.bucket = c.bucket;
         this.prefix = c.prefix ? c.prefix.replace(/^\/+|\/+$/g, '') + '/' : '';
-        this.client = new this.sdk.S3Client({
-            endpoint: c.endpoint,
-            region: c.region || 'us-east-1',
-            credentials: {
-                accessKeyId: c.accessKeyId,
-                secretAccessKey: c.secretAccessKey
-            },
-            forcePathStyle: c.forcePathStyle ?? true
-        });
+        this.extraOrigins = c.extraOrigins ?? [];
+        this.client = this.createClient(this.sdk, c);
         this.fingerprint = fp;
         this.corsAttempted = false;
         this.corsOk = false;
+    }
+
+    /**
+     * A client for `config`. A request that got no response fails with the
+     * browser's `TypeError`; once the SDK's retries are spent, its message
+     * carries the CORS hint naming this origin.
+     */
+    private createClient(sdk: AwsSdk, config: S3Config): S3Client {
+        const client = new sdk.S3Client({
+            endpoint: config.endpoint,
+            region: config.region || 'us-east-1',
+            credentials: {
+                accessKeyId: config.accessKeyId,
+                secretAccessKey: config.secretAccessKey
+            },
+            forcePathStyle: config.forcePathStyle ?? true
+        });
+        client.middlewareStack.add(
+            next => async args => {
+                try {
+                    return await next(args);
+                } catch (e) {
+                    throw withCorsHint(e, this.i18n.translate('sync.s3.corsBlockedHint', { origin: this.win.location.origin }));
+                }
+            },
+            { step: 'initialize', priority: 'high', name: 'corsHintMiddleware' }
+        );
+        return client;
     }
 
     /** Throws if not yet initialised. Callers must `await initAsync()` first. */
@@ -118,18 +143,10 @@ export class S3ClientService {
      */
     async testConfig(config: S3Config): Promise<void> {
         const sdk = this.sdk ?? (this.sdk = await import('@aws-sdk/client-s3'));
-        const client = new sdk.S3Client({
-            endpoint: config.endpoint,
-            region: config.region || 'us-east-1',
-            credentials: {
-                accessKeyId: config.accessKeyId,
-                secretAccessKey: config.secretAccessKey
-            },
-            forcePathStyle: config.forcePathStyle ?? true
-        });
+        const client = this.createClient(sdk, config);
         try {
             await client.send(new sdk.HeadBucketCommand({ Bucket: config.bucket }));
-            const ok = await this.applyCorsToBucket(sdk, client, config.bucket);
+            const ok = await this.applyCorsToBucket(sdk, client, config.bucket, config.extraOrigins ?? []);
             if (!ok) {
                 console.warn(
                     '[S3] Bucket reachable, but CORS auto-apply failed. Sync ' +
@@ -144,15 +161,17 @@ export class S3ClientService {
     }
 
     /**
-     * Idempotent best-effort: GET current bucket CORS, augment in place to
-     * expose `x-amz-meta-last-active` on every existing rule (or write a
-     * permissive default if none exist). Cached per backend-instance
+     * Idempotent best-effort: GET current bucket CORS and, when a rule is
+     * missing for this origin or the configured extra origins, or a rule
+     * does not expose `x-amz-meta-last-active`, write the rules
+     * {@link corsRulesToWrite} gives. Cached per backend-instance
      * lifetime — once we've decided yes or no, we don't retry until the
      * config changes.
      *
      * Returns true if the bucket is in a usable state at the end of this
-     * call. Returns false if we couldn't read AND couldn't write — sync
-     * stays correct via the GET-body fallback in BlobStore.list, just slower.
+     * call. Returns false if the rules could not be read (for a reason other
+     * than there being none) or could not be written — sync stays correct via
+     * the GET-body fallback in BlobStore.list, just slower.
      */
     async ensureCorsApplied(): Promise<boolean> {
         if (this.corsAttempted) return this.corsOk;
@@ -161,60 +180,31 @@ export class S3ClientService {
             this.corsOk = false;
             return false;
         }
-        this.corsOk = await this.applyCorsToBucket(this.sdk, this.client, this.bucket);
+        this.corsOk = await this.applyCorsToBucket(this.sdk, this.client, this.bucket, this.extraOrigins);
         return this.corsOk;
     }
 
-    private async applyCorsToBucket(sdk: AwsSdk, client: S3Client, bucket: string): Promise<boolean> {
-        const targetHeader = 'x-amz-meta-' + META_LAST_ACTIVE;
-        const targetLower = targetHeader.toLowerCase();
-
-        // Step 1: read current config. Many backends 404 on GET when no CORS
-        // is configured — treat that as "needs default rule".
+    private async applyCorsToBucket(sdk: AwsSdk, client: S3Client, bucket: string, extraOrigins: readonly string[]): Promise<boolean> {
+        // Many backends 404 on GET when no CORS is configured: the bucket has no rules then.
         let existingRules: NonNullable<GetBucketCorsCommandOutput['CORSRules']> = [];
         try {
             const got = await client.send(new sdk.GetBucketCorsCommand({ Bucket: bucket }));
             existingRules = got.CORSRules ?? [];
         } catch (e) {
             if (!(e instanceof sdk.S3ServiceException && (e.name === 'NoSuchCORSConfiguration' || e.$metadata?.httpStatusCode === 404))) {
-                console.warn('[S3] GetBucketCors unexpected error; will try PUT anyway.', e);
+                // Rules that could not be read are not written over: that would drop the origins other devices added.
+                console.warn('[S3] GetBucketCors failed; the bucket\'s CORS rules are left as they are.', e);
+                return false;
             }
         }
 
-        // If every existing rule already exposes our header, nothing to do.
-        const allCovered = existingRules.length > 0 && existingRules.every(r =>
-            (r.ExposeHeaders ?? []).some(h => h.toLowerCase() === targetLower)
-        );
-        if (allCovered) return true;
-
-        const mergedRules = existingRules.length > 0
-            ? existingRules.map(r => ({
-                ...r,
-                ExposeHeaders: (r.ExposeHeaders ?? []).some(h => h.toLowerCase() === targetLower)
-                    ? r.ExposeHeaders
-                    : [...(r.ExposeHeaders ?? []), targetHeader]
-            }))
-            : [{
-                // Narrow to this app's origin — broad `*` would expose the
-                // bucket's CORS surface to any site the user visits.
-                AllowedOrigins: [this.win.location.origin],
-                AllowedMethods: ['GET', 'PUT', 'POST', 'HEAD', 'DELETE'],
-                AllowedHeaders: ['*'],
-                ExposeHeaders: [
-                    'ETag',
-                    'Content-Length',
-                    'Content-Type',
-                    'Last-Modified',
-                    targetHeader,
-                    'x-amz-request-id'
-                ],
-                MaxAgeSeconds: 3600
-            }];
+        const rules = corsRulesToWrite(existingRules, [this.win.location.origin, ...extraOrigins], 'x-amz-meta-' + META_LAST_ACTIVE);
+        if (!rules) return true;
 
         try {
             await client.send(new sdk.PutBucketCorsCommand({
                 Bucket: bucket,
-                CORSConfiguration: { CORSRules: mergedRules }
+                CORSConfiguration: { CORSRules: rules }
             }));
             return true;
         } catch (e) {

@@ -5,6 +5,7 @@ import { MatInputModule } from '@angular/material/input';
 import { MatSlideToggleModule } from '@angular/material/slide-toggle';
 import { MatRadioModule } from '@angular/material/radio';
 import { MatProgressSpinnerModule } from '@angular/material/progress-spinner';
+import type { ErrorStateMatcher } from '@angular/material/core';
 import { CORE_MAT } from '@app/shared/material/material-groups';
 import { MatSnackBar } from '@angular/material/snack-bar';
 import { MatDialog } from '@angular/material/dialog';
@@ -13,6 +14,7 @@ import { I18nService, TranslatePipe } from '@app/core/i18n';
 import { SyncService } from '../../sync.service';
 import { AutoSyncMode, S3Config } from '../../sync.types';
 import { S3ConfigService } from '../s3-config.service';
+import { parseOrigins } from '../s3-cors.util';
 import { S3SyncBackend } from '../s3-sync-backend';
 import { SyncBackendResolver } from '../../sync-backend-resolver.service';
 import {
@@ -54,6 +56,11 @@ export class S3ConfigComponent {
     secretAccessKey = signal('');
     prefix = signal('');
     forcePathStyle = signal(true);
+    /** The other allowed origins as typed, one per line. */
+    extraOrigins = signal('');
+    /** The lines of {@link extraOrigins} the last save refused, until the field is edited. */
+    invalidOrigins = signal<string[]>([]);
+    readonly originsErrorState: ErrorStateMatcher = { isErrorState: () => this.invalidOrigins().length > 0 };
     testing = signal(false);
 
     autoMode = computed(() => this.backends.autoSyncMode().s3);
@@ -76,10 +83,18 @@ export class S3ConfigComponent {
             this.secretAccessKey.set(cfg.secretAccessKey);
             this.prefix.set(cfg.prefix ?? '');
             this.forcePathStyle.set(cfg.forcePathStyle ?? true);
+            this.extraOrigins.set((cfg.extraOrigins ?? []).join('\n'));
         }
     }
 
+    editExtraOrigins(text: string): void {
+        this.extraOrigins.set(text);
+        this.invalidOrigins.set([]);
+    }
+
+    /** The form as a config; of the other allowed origins, only the valid ones, normalized. */
     private buildConfig(): S3Config {
+        const extraOrigins = parseOrigins(this.extraOrigins()).origins;
         return {
             endpoint: this.endpoint().trim(),
             region: this.region().trim() || 'us-east-1',
@@ -87,8 +102,22 @@ export class S3ConfigComponent {
             accessKeyId: this.accessKeyId().trim(),
             secretAccessKey: this.secretAccessKey().trim(),
             prefix: this.prefix().trim() || undefined,
-            forcePathStyle: this.forcePathStyle()
+            forcePathStyle: this.forcePathStyle(),
+            extraOrigins: extraOrigins.length > 0 ? extraOrigins : undefined
         };
+    }
+
+    /** Marks the other allowed origin lines that are not `scheme://host[:port]` and says so; true when there are none. Saving and testing both stop on false. */
+    private checkOrigins(): boolean {
+        const { invalid } = parseOrigins(this.extraOrigins());
+        this.invalidOrigins.set(invalid);
+        if (invalid.length === 0) return true;
+        this.snackBar.open(
+            this.i18n.translate('sync.s3.extraOriginsInvalid', { lines: invalid.join(', ') }),
+            this.i18n.translate('ui.CLOSE'),
+            { duration: 5000 }
+        );
+        return false;
     }
 
     save(): void {
@@ -96,6 +125,7 @@ export class S3ConfigComponent {
             this.snackBar.open(this.i18n.translate('sync.s3.requiredFieldsMissing'), this.i18n.translate('ui.CLOSE'), { duration: 3000 });
             return;
         }
+        if (!this.checkOrigins()) return;
         this.s3Cfg.save(this.buildConfig());
         this.snackBar.open(this.i18n.translate('sync.s3.configSaved'), this.i18n.translate('dialog.ok'), { duration: 2000 });
     }
@@ -134,12 +164,15 @@ export class S3ConfigComponent {
         if (typeof parsed.secretAccessKey === 'string') this.secretAccessKey.set(parsed.secretAccessKey);
         if (typeof parsed.prefix === 'string') this.prefix.set(parsed.prefix);
         if (typeof parsed.forcePathStyle === 'boolean') this.forcePathStyle.set(parsed.forcePathStyle);
+        if (Array.isArray(parsed.extraOrigins) && parsed.extraOrigins.every(o => typeof o === 'string')) {
+            this.editExtraOrigins(parsed.extraOrigins.join('\n'));
+        }
         // Auto-persist: the import dialog's Save means "apply", not "fill the form for me to save again".
-        if (this.isValid()) {
+        if (!this.isValid()) {
+            this.snackBar.open(this.i18n.translate('sync.s3.importedButIncomplete'), this.i18n.translate('ui.CLOSE'), { duration: 4000 });
+        } else if (this.checkOrigins()) {
             this.s3Cfg.save(this.buildConfig());
             this.snackBar.open(this.i18n.translate('sync.s3.importedAndSaved'), this.i18n.translate('dialog.ok'), { duration: 2500 });
-        } else {
-            this.snackBar.open(this.i18n.translate('sync.s3.importedButIncomplete'), this.i18n.translate('ui.CLOSE'), { duration: 4000 });
         }
     }
 
@@ -189,6 +222,7 @@ export class S3ConfigComponent {
             this.snackBar.open(this.i18n.translate('sync.s3.requiredFieldsMissing'), this.i18n.translate('ui.CLOSE'), { duration: 3000 });
             return;
         }
+        if (!this.checkOrigins()) return;
         this.testing.set(true);
         try {
             await this.s3Backend.testConfig(this.buildConfig());

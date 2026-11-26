@@ -31,6 +31,14 @@
         <input matInput [ngModel]="prefix()" (ngModelChange)="prefix.set($event)" placeholder="textrpg/">
     </mat-form-field>
 
+    <mat-form-field appearance="outline" subscriptSizing="dynamic">
+        <mat-label>{{ 'sync.s3.extraOriginsLabel' | translate }}</mat-label>
+        <textarea matInput rows="3" [ngModel]="extraOrigins()" (ngModelChange)="editExtraOrigins($event)"
+            [errorStateMatcher]="originsErrorState" placeholder="https://app.example.com"></textarea>
+        <mat-hint>{{ 'sync.s3.extraOriginsHint' | translate }}</mat-hint>
+        <mat-error>{{ 'sync.s3.extraOriginsInvalid' | translate: { lines: invalidOrigins().join(', ') } }}</mat-error>
+    </mat-form-field>
+
     <mat-slide-toggle [ngModel]="forcePathStyle()" (ngModelChange)="forcePathStyle.set($event)">
         {{ 'sync.s3.forcePathStyleLabel' | translate }}
     </mat-slide-toggle>
