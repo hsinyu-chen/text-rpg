@@ -205,6 +205,7 @@ export class AppComponent {
 
   /**
    * Keeps the loading state until `bootSync` settles, at most {@link BOOT_SYNC_OPENING_WAIT_MS},
+   * and then until the session queue is idle, so a reload the sync queued finishes first;
    * then gives back the status it found unless a reload set one meanwhile.
    */
   private async holdOpeningFor(bootSync: Promise<void>): Promise<void> {
@@ -213,6 +214,7 @@ export class AppComponent {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([bootSync, new Promise<void>(resolve => { timer = setTimeout(resolve, BOOT_SYNC_OPENING_WAIT_MS); })]);
+      await this.session.idle();
     } finally {
       clearTimeout(timer);
       if (this.state.status() === 'loading') this.state.status.set(before);

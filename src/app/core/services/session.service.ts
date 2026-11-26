@@ -452,6 +452,15 @@ export class SessionService {
         this.generation++;
     }
 
+    /** Resolves once no session switch, save or single-file write is queued or running, including those queued while it waits. */
+    async idle(): Promise<void> {
+        let settled: Promise<unknown>;
+        do {
+            settled = this.queue;
+            await settled;
+        } while (settled !== this.queue);
+    }
+
     /** Runs `work` after every earlier session switch, save and single-file write has settled. */
     private serial<T>(work: () => Promise<T>): Promise<T> {
         const run = this.queue.then(work);

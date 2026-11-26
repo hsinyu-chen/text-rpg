@@ -44,7 +44,14 @@ const flush = () => new Promise<void>(resolve => setTimeout(resolve));
  * resolves as `steps` says (at once by default); the current Book and its messages
  * are what the boot load left.
  */
-async function create(opts: { steps?: Partial<Record<Step, () => Promise<void>>>; currentBookId?: string | null; messages?: ChatMessage[]; status?: string } = {}) {
+async function create(opts: {
+    steps?: Partial<Record<Step, () => Promise<void>>>;
+    /** When the session queue becomes idle: at once by default. */
+    idle?: () => Promise<void>;
+    currentBookId?: string | null;
+    messages?: ChatMessage[];
+    status?: string;
+} = {}) {
     const order: Step[] = [];
     const step = (name: Step) => vi.fn(async () => {
         order.push(name);
@@ -54,6 +61,7 @@ async function create(opts: { steps?: Partial<Record<Step, () => Promise<void>>>
         init: step('init'),
         loadFiles: step('loadFiles'),
         loadBook: vi.fn(async () => undefined),
+        idle: vi.fn(async () => { await opts.idle?.(); }),
         currentBookId: signal<string | null>(opts.currentBookId === undefined ? 'b1' : opts.currentBookId),
     };
     const engine = { init: vi.fn(async () => undefined), startSession: step('startSession') };
@@ -171,6 +179,35 @@ describe('AppComponent startup', () => {
         await vi.advanceTimersByTimeAsync(1);
         expect(shell.engine.startSession).toHaveBeenCalledOnce();
         expect(shell.state.status()).toBe('idle');
+    });
+
+    it('stays loading past the 15 seconds while a reload runs in the session queue, and opens once it is done', async () => {
+        vi.useFakeTimers();
+        const reload = deferred();
+        const shell = await create({ steps: { bootSync: () => new Promise<void>(() => undefined) }, idle: () => reload.promise });
+
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(shell.session.idle).toHaveBeenCalledOnce();
+        expect(shell.engine.startSession).not.toHaveBeenCalled();
+        expect(shell.state.status()).toBe('loading');
+
+        reload.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(shell.engine.startSession).toHaveBeenCalledOnce();
+        expect(shell.state.status()).toBe('idle');
+    });
+
+    it('waits for the session queue after a boot sync that ended before the 15 seconds', async () => {
+        const reload = deferred();
+        const shell = await create({ idle: () => reload.promise });
+
+        await flush();
+        expect(shell.order).toEqual(['init', 'loadFiles', 'bootSync']);
+        expect(shell.state.status()).toBe('loading');
+
+        reload.resolve();
+        await flush();
+        expect(shell.order).toEqual(['init', 'loadFiles', 'bootSync', 'startSession']);
     });
 
     it.each<[string, { currentBookId: string | null; messages: ChatMessage[] }]>([

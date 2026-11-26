@@ -530,6 +530,44 @@ describe('SessionService', () => {
         });
     });
 
+    describe('idle', () => {
+        it('resolves with nothing queued', async () => {
+            await expect(service.idle()).resolves.toBeUndefined();
+        });
+
+        it('resolves once the running operation and those queued while it waits have settled', async () => {
+            await openBook(book({ messages: [model('m1')] }));
+            const first = deferred<SessionWrite>();
+            const second = deferred<SessionWrite>();
+            writer.write.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+            let idle = false;
+
+            const a = service.saveCurrentSessionToBook();
+            void service.idle().then(() => { idle = true; });
+            await flush();
+            const b = service.saveCurrentSessionToBook();
+            first.resolve({ kind: 'written', lastActiveAt: 7 });
+            await a;
+            await flush();
+            expect(idle).toBe(false);
+
+            second.resolve({ kind: 'written', lastActiveAt: 8 });
+            await b;
+            await flush();
+            expect(idle).toBe(true);
+        });
+
+        it('resolves after a queued operation that failed', async () => {
+            await openBook(book({ messages: [model('m1')] }));
+            writer.write.mockRejectedValueOnce(new Error('idb down'));
+
+            const save = service.saveCurrentSessionToBook();
+
+            await expect(service.idle()).resolves.toBeUndefined();
+            await expect(save).rejects.toThrow('idb down');
+        });
+    });
+
     describe('loadFiles', () => {
         beforeEach(async () => {
             await openBook(book({ messages: [model('m1')] }));
