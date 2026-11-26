@@ -674,6 +674,35 @@ describe('SessionService', () => {
             expect(stored.get(bookId!)?.lastActiveAt).toBe(300);
             expect(writer.write).toHaveBeenCalledExactlyOnceWith(bookId, 300, { bumpTimestamp: true, onStale: 'copy' });
         });
+
+        it('stores the new Book in the collection before it becomes the current one', async () => {
+            await openBook(book());
+            const currentAtSave: (string | null)[] = [];
+            books.save.mockImplementationOnce(async (b: Book) => {
+                currentAtSave.push(service.currentBookId());
+                stored.set(b.id, b);
+            });
+
+            await service.startEmptySession('c1');
+
+            expect(currentAtSave).toEqual([null]);
+            const created = books.save.mock.calls[0][0];
+            expect(created.collectionId).toBe('c1');
+            expect(service.currentBookId()).toBe(created.id);
+        });
+
+        it('leaves no Book current and rethrows when storing the new Book fails', async () => {
+            await openBook(book());
+            books.save.mockRejectedValueOnce(new Error('QuotaExceededError'));
+            vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+            await expect(service.startEmptySession()).rejects.toThrow('QuotaExceededError');
+
+            expect(service.currentBookId()).toBeNull();
+
+            await service.saveCurrentSessionToBook();
+            expect(writer.write).toHaveBeenCalledOnce();
+        });
     });
 
     describe('loadBook', () => {
@@ -748,6 +777,37 @@ describe('SessionService', () => {
             collections.createForNewGame.mockResolvedValue({ id: 'col' });
             fileSystem.getFallbackContent.mockResolvedValue('<!uc_name> 的世界');
             vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        });
+
+        it('stores the new Book before it becomes the current one', async () => {
+            await openBook(book());
+            const currentAtSave: (string | null)[] = [];
+            books.save.mockImplementationOnce(async (b: Book) => {
+                currentAtSave.push(service.currentBookId());
+                stored.set(b.id, b);
+            });
+
+            await service.startNewGame(PROFILE, SCENARIO);
+
+            expect(currentAtSave).toEqual([null]);
+            expect(service.currentBookId()).toBe(books.save.mock.calls[0][0].id);
+        });
+
+        it('leaves no Book current and rethrows when storing the new Book fails', async () => {
+            await openBook(book());
+            books.save.mockRejectedValueOnce(new Error('QuotaExceededError'));
+            vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+            await expect(service.startNewGame(PROFILE, SCENARIO)).rejects.toThrow('QuotaExceededError');
+
+            expect(service.currentBookId()).toBeNull();
+            expect(files.save).not.toHaveBeenCalled();
+            expect(writer.write).toHaveBeenCalledExactlyOnceWith('old', 1, { bumpTimestamp: false, onStale: 'copyIfOwn' });
+            expect(snackBar.open).toHaveBeenCalledWith('ui.GAME_INIT_FAILED', 'ui.CLOSE', { duration: 5000 });
+            expect(state.status()).toBe('idle');
+
+            await service.saveCurrentSessionToBook();
+            expect(writer.write).toHaveBeenCalledOnce();
         });
 
         it('bases the re-read\'s save, and the saves after it, on the version of the Book it created', async () => {

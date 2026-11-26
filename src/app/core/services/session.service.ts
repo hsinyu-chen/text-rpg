@@ -225,7 +225,9 @@ export class SessionService {
     private set isContextInjected(v: boolean) { this.state.isContextInjected = v; }
 
     /**
-     * Initializes a new game session using scenario templates.
+     * Initializes a new game session using scenario templates. The new Book becomes
+     * the current one once it is stored; when storing it fails, no Book is current
+     * and the error is rethrown.
      */
     async startNewGame(profile: NewGameProfile, scenario: Scenario) {
         this.state.status.set('generating');
@@ -244,25 +246,7 @@ export class SessionService {
 
                 // Create a Collection for this new game using the rule
                 const collection = await this.collections.createForNewGame({ name: profile.name }, scenario);
-
-                // Create a new Book entry under the new Collection
-                const newBookId = crypto.randomUUID();
-                this.enterBook(newBookId, null);
-
-                // A skeletal Book, so it is listed and every later save has a stored version to write over.
-                const newBook: Book = {
-                    id: newBookId,
-                    name: profile.name || 'New Adventure',
-                    collectionId: collection.id,
-                    createdAt: Date.now(),
-                    lastActiveAt: Date.now(),
-                    preview: 'Beginning...',
-                    messages: [],
-                    files: [],
-                    stats: buildFreshBookStats(),
-                };
-                await this.books.save(newBook);
-                this.basis = newBook.lastActiveAt;
+                await this.enterNewBook(profile.name || 'New Adventure', collection.id, 'Beginning...');
 
                 console.log(`[SessionService] Storage cleared for new game (${scenarioId})`);
 
@@ -452,6 +436,28 @@ export class SessionService {
         this.generation++;
     }
 
+    /**
+     * Stores a skeletal Book, so it is listed and every later save has a stored version to
+     * write over, and makes it the current one; when storing it fails, no Book becomes current.
+     */
+    private async enterNewBook(name: string, collectionId: string, preview: string): Promise<Book> {
+        const now = Date.now();
+        const book: Book = {
+            id: crypto.randomUUID(),
+            name,
+            collectionId,
+            createdAt: now,
+            lastActiveAt: now,
+            preview,
+            messages: [],
+            files: [],
+            stats: buildFreshBookStats(),
+        };
+        await this.books.save(book);
+        this.enterBook(book.id, book.lastActiveAt);
+        return book;
+    }
+
     /** Resolves once no session switch, save or single-file write is queued or running, including those queued while it waits. */
     async idle(): Promise<void> {
         let settled: Promise<unknown>;
@@ -474,36 +480,24 @@ export class SessionService {
         return this.serial(async () => (this.generation === generation ? work() : stale()));
     }
 
-    /** Unloads the current session, saving it when a Book was current, and makes a new empty Book in `collectionId` the current one. */
+    /**
+     * Unloads the current session, saving it when a Book was current, and makes a new empty Book in
+     * `collectionId` the current one once it is stored; when storing it fails, no Book is current and
+     * the error is rethrown.
+     */
     async startEmptySession(collectionId: string = ROOT_COLLECTION_ID) {
         await this.serial(async () => {
             // 1. Unload the current session (saving it when a Book was active)
             await this.unload(this.currentBookId() !== null ? 'copyIfOwn' : null);
 
-            // 2. Make a new empty Book current
-            const bookId = crypto.randomUUID();
-            this.enterBook(bookId, null);
+            // 2. Store a new empty Book and make it current
+            const book = await this.enterNewBook('New Session', collectionId, 'Empty Session');
 
             // 3. Initialize fresh stats
             this.state.tokenUsage.set({ freshInput: 0, cached: 0, output: 0, total: 0 });
             this.cacheManager.resetCacheState();
 
-            // 4. Save initial empty book to persist it immediately
-            const book: Book = {
-                id: bookId,
-                name: 'New Session',
-                collectionId,
-                createdAt: Date.now(),
-                lastActiveAt: Date.now(),
-                preview: 'Empty Session',
-                messages: [],
-                files: [],
-                stats: buildFreshBookStats(),
-            };
-
-            await this.books.save(book);
-            this.basis = book.lastActiveAt;
-            console.log('[SessionService] Started empty session:', bookId);
+            console.log('[SessionService] Started empty session:', book.id);
         });
     }
 
