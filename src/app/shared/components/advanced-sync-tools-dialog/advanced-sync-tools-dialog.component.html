@@ -1,7 +1,7 @@
 <h2 mat-dialog-title>
   <mat-icon class="title-icon">build</mat-icon>
   {{ 'dialog.advancedSyncTools' | translate }}
-  <span class="backend-tag">{{ syncBackends.activeBackendId() === 's3' ? 'S3' : 'Drive' }}</span>
+  <span class="backend-tag">{{ syncBackends.activeBackendLabel() }}</span>
 </h2>
 
 <mat-dialog-content>

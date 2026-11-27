@@ -40,6 +40,12 @@ export class SyncBackendResolver {
         return out;
     });
 
+    /** The active backend as it names itself; its id while no backend is registered for it. */
+    readonly activeBackendLabel = computed<string>(() => {
+        const id = this.activeBackendId();
+        return this.get(id)?.label ?? id;
+    });
+
     /**
      * Look up the active backend, run its `initAsync`, hand it back. Throws
      * if the backend isn't registered (configuration bug) or not ready

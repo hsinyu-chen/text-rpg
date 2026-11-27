@@ -79,6 +79,9 @@ export class BookListComponent {
 
     totalBookCount = computed(() => this.books().length);
 
+    /** The active sync source as its backend names itself. */
+    readonly syncBackendLabel = this.syncBackends.activeBackendLabel;
+
     activeCollectionId = computed<string | null>(() => {
         const id = this.session.currentBookId();
         if (!id) return null;
@@ -482,8 +485,7 @@ export class BookListComponent {
             return;
         }
 
-        const backendLabel = backendId === 's3' ? 'S3' : 'Drive';
-        this.loading.show(this.t('syncingWith', { backend: backendLabel }));
+        this.loading.show(this.t('syncingWith', { backend: this.syncBackendLabel() }));
         try {
             const report = await this.syncService.syncAll(direction);
             await this.loadBooks();

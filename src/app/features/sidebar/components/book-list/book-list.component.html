@@ -143,7 +143,7 @@
         <div class="sync-group">
             <button mat-stroked-button class="sync-btn" (click)="syncAllToCloud()" [disabled]="state.isBusy()">
                 <mat-icon>cloud_sync</mat-icon>
-                {{ 'sidebar.bookList.syncAllBtn' | translate: { backend: syncBackends.activeBackendId() === 's3' ? 'S3' : 'Drive' } }}
+                {{ 'sidebar.bookList.syncAllBtn' | translate: { backend: syncBackendLabel() } }}
             </button>
             <button mat-icon-button class="sync-more-btn" [matMenuTriggerFor]="syncMenu"
                 [disabled]="state.isBusy()"
