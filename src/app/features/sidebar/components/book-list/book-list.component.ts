@@ -332,12 +332,6 @@ export class BookListComponent {
 
         this.tombstoneTracker.track('book', book.id);
 
-        if (book.stats.kbCacheName) {
-            if (await this.dialog.confirm(this.t('removeCacheConfirm'))) {
-                // TODO: Implement robust remote cache deletion for specific books
-            }
-        }
-
         await this.session.deleteBook(book.id);
         await this.loadBooks();
 

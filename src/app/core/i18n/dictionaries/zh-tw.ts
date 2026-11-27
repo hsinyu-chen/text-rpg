@@ -848,7 +848,6 @@ export const zhTW: TranslationDict = {
             advancedSyncToolsBtn: '進階同步工具',
             deleteActiveBookConfirm: '刪除目前作用中的書「{{name}}」？\n會自動切換到其他書。',
             deleteBookConfirm: '確定要刪除「{{name}}」？\n此動作無法還原。',
-            removeCacheConfirm: '這本書還有作用中的雲端快取。要從伺服器一併刪除以避免持續計費嗎？',
             nukeCachesConfirm: '警告：將會刪除你 API Key 在伺服器上的全部快取。可以解決「Session Expired」問題，但所有書的計費紀錄會被重置。要繼續嗎？',
             nukeCachesSuccess: '已清除 {{count}} 個快取。',
             backendNotReady: '所選的同步來源尚未就緒，請到設定中設定。',

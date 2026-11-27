@@ -848,7 +848,6 @@ export const en: TranslationDict = {
             advancedSyncToolsBtn: 'Advanced Sync Tools',
             deleteActiveBookConfirm: 'Delete the ACTIVE book "{{name}}"?\nYou will be switched to another book automatically.',
             deleteBookConfirm: 'Are you sure you want to delete "{{name}}"?\nThis cannot be undone.',
-            removeCacheConfirm: 'This book has an associated Cloud Cache active. Do you want to remove it from the server to avoid costs?',
             nukeCachesConfirm: 'WARNING: This will delete ALL caches on the server for your API Key. This resolves "Session Expired" issues but resets billing for all books. Continue?',
             nukeCachesSuccess: 'Cleared {{count}} caches.',
             backendNotReady: 'The selected sync backend is not ready. Open Settings to configure it.',

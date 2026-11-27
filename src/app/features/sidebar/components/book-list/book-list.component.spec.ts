@@ -87,3 +87,30 @@ describe('BookListComponent — the sync source it names', () => {
         expect(s.component.syncBackendLabel()).toBe('Local Folder');
     });
 });
+
+describe('BookListComponent — deleting a Book', () => {
+    describe('a Book naming a server cache', () => {
+        const cached: Book = { ...BOOK, stats: { ...BOOK.stats, kbCacheName: 'cache' } };
+
+        it('is deleted after one confirm', async () => {
+            const s = setup();
+
+            await s.component.deleteBook(cached, new Event('click'));
+
+            expect(s.dialog.confirm).toHaveBeenCalledOnce();
+            expect(s.session.deleteBook).toHaveBeenCalledExactlyOnceWith(BOOK.id);
+        });
+
+        it('is not deleted when the confirm is cancelled', async () => {
+            const s = setup();
+            s.dialog.confirm.mockResolvedValueOnce(false);
+
+            await s.component.deleteBook(cached, new Event('click'));
+
+            expect(s.dialog.confirm).toHaveBeenCalledOnce();
+            expect(s.tombstones.track).not.toHaveBeenCalled();
+            expect(s.session.deleteBook).not.toHaveBeenCalled();
+            expect(s.reload).not.toHaveBeenCalled();
+        });
+    });
+});

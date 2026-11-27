@@ -954,11 +954,18 @@ export class SessionService {
         });
     }
 
+    /**
+     * Deletes the Book once every earlier switch and save has settled. The current
+     * Book first sends the request to delete the server cache its session holds,
+     * then is unloaded without saving; another Book's server cache is left alone.
+     */
     async deleteBook(id: string) {
         await this.serial(async () => {
             console.log(`[SessionService] Deleting book ${id} `);
             // If it's the current book, unload strictly without saving
             if (this.currentBookId() === id) {
+                // Not awaited: it clears the local cache state before its request goes out, and an endpoint that never answers must not hold up the delete.
+                void this.cacheManager.cleanupCache();
                 await this.unload(null);
             }
             await this.books.delete(id);

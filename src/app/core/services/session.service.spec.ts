@@ -126,7 +126,7 @@ describe('SessionService', () => {
     };
     const lastActiveBook = { id: signal<string | null>(null), set: vi.fn() };
     const fileSystem = { getFallbackContent: vi.fn(), selectDirectory: vi.fn() };
-    const cacheManager = { resetCacheState: vi.fn(), clearAllServerCaches: vi.fn() };
+    const cacheManager = { resetCacheState: vi.fn(), clearAllServerCaches: vi.fn(), cleanupCache: vi.fn<() => Promise<void>>() };
     const snackBar = { open: vi.fn() };
     let service: SessionService;
 
@@ -151,6 +151,7 @@ describe('SessionService', () => {
         collections.exists.mockResolvedValue(true);
         fileSystem.selectDirectory.mockResolvedValue(undefined);
         cacheManager.clearAllServerCaches.mockResolvedValue(0);
+        cacheManager.cleanupCache.mockResolvedValue(undefined);
         for (const write of [chatRepo.saveMessages, chatRepo.saveSunkUsage, chatRepo.deleteMessages, chatRepo.deleteSunkUsage]) {
             write.mockResolvedValue(undefined);
         }
@@ -977,13 +978,33 @@ describe('SessionService', () => {
             expect(service.currentBookId()).toBeNull();
         });
 
-        it('deletes a Book that is not current without unloading the session', async () => {
+        it('sends the request to delete the current Book\'s server cache before the unload', async () => {
+            await openBook(book({ messages: [model('m1')] }));
+
+            await service.deleteBook('old');
+
+            expect(cacheManager.cleanupCache).toHaveBeenCalledOnce();
+            expect(cacheManager.cleanupCache.mock.invocationCallOrder[0]).toBeLessThan(chatRepo.deleteMessages.mock.invocationCallOrder[0]);
+        });
+
+        it('deletes the current Book without waiting for the server cache\'s delete to answer', async () => {
+            await openBook(book({ messages: [model('m1')] }));
+            cacheManager.cleanupCache.mockReturnValue(new Promise<void>(() => undefined));
+
+            await service.deleteBook('old');
+
+            expect(books.delete).toHaveBeenCalledWith('old');
+            expect(service.currentBookId()).toBeNull();
+        });
+
+        it('deletes a Book that is not current without unloading the session or touching the server cache', async () => {
             await openBook(book({ messages: [model('m1')] }));
             stored.set('other', book({ id: 'other' }));
 
             await service.deleteBook('other');
 
             expect(chatRepo.deleteMessages).not.toHaveBeenCalled();
+            expect(cacheManager.cleanupCache).not.toHaveBeenCalled();
             expect(stored.has('other')).toBe(false);
             expect(service.currentBookId()).toBe('old');
         });
