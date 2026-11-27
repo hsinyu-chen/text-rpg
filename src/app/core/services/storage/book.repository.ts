@@ -1,5 +1,5 @@
 import { Injectable, inject } from '@angular/core';
-import { IdbBootstrap, IdbStore, settled } from './idb-bootstrap.service';
+import { IdbBootstrap, IdbStore, abortOnThrow, settled } from './idb-bootstrap.service';
 import { Book } from '../../models/types';
 import { cleanBookForSync } from '../sync/clean.util';
 
@@ -33,13 +33,7 @@ export class BookRepository {
         return settled(tx, (async (): Promise<BookUpdate> => {
             const books = tx.objectStore('books_store');
             const stored = await books.get(id);
-            let book: Book | null;
-            try {
-                book = next(stored);
-            } catch (e: unknown) {
-                tx.abort();
-                throw e;
-            }
+            const book = abortOnThrow(tx, () => next(stored));
             if (book === null) return { written: null, stored };
             const clean = cleanBookForSync(book);
             await books.put(clean, id);

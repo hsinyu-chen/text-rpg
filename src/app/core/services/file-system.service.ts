@@ -5,6 +5,18 @@ import { FileSystemWindow } from '../models/types';
 import { FileRepository } from './storage/file.repository';
 import { LOCALES } from '../constants/locales';
 import { FILENAME_MIGRATIONS } from '../constants/migrations';
+import { readFileText } from './sync/fsa-utils';
+
+/** Why a folder load was refused: the folder cannot be listed, or it holds no story file. */
+export type FolderRefusal = 'unreadable' | 'noStoryFiles';
+
+/** A folder load refused before anything was written. */
+export class FolderRefusedError extends Error {
+    constructor(readonly reason: FolderRefusal) {
+        super(`The folder was refused: ${reason}`);
+        this.name = 'FolderRefusedError';
+    }
+}
 
 @Injectable({
     providedIn: 'root'
@@ -43,10 +55,16 @@ export class FileSystemService {
     }
 
     /**
-     * Synchronizes all story files from the selected directory into IndexedDB.
+     * Replaces `file_store` with the known story files the picked folder holds, once every one of them is read;
+     * a known file the folder lacks is left out. Rejects, writing nothing, with a {@link FolderRefusedError} when
+     * no folder is picked, when the folder cannot be listed before or after its files are read (dropping it while
+     * it is still the picked folder), or when it holds no story file, and with the read's error when reading a
+     * file fails.
      */
     async syncDiskToDb(): Promise<void> {
-        if (!this.directoryHandle()) return;
+        const dir = this.directoryHandle();
+        if (!dir) throw new FolderRefusedError('unreadable');
+        await this.ensureListable(dir);
 
         // Aggregate known story files from all locales
         const storyFiles = new Set<string>();
@@ -56,36 +74,40 @@ export class FileSystemService {
             });
         });
 
-        await this.files.clear();
+        const read = new Map<string, string>();
         for (const filename of storyFiles) {
-            // //MIGRATION CODE START - Try new filename first, fallback to legacy
-            let fileHandle: FileSystemFileHandle | null = null;
-
-            try {
-                fileHandle = await this.directoryHandle()!.getFileHandle(filename);
-            } catch {
-                // Try legacy filename
-                const legacyName = Object.entries(FILENAME_MIGRATIONS)
-                    .find(([, newName]) => newName === filename)?.[0];
-                if (legacyName) {
-                    try {
-                        fileHandle = await this.directoryHandle()!.getFileHandle(legacyName);
-                        console.log(`[Migration] Found legacy file: ${legacyName} → saving as ${filename}`);
-                    } catch { /* not found */ }
-                }
-            }
-            // //MIGRATION CODE END
-
-            if (fileHandle) {
-                const file = await fileHandle.getFile();
-                const rawContent = await file.text();
-                const content = this.normalizeContent(rawContent);
-                // Always save with NEW filename
-                await this.files.save(filename, content);
-            } else {
-                console.warn(`Initial sync: ${filename} not found (checked legacy names too).`);
-            }
+            const text = await this.readStoryFile(dir, filename);
+            if (text !== null) read.set(filename, this.normalizeContent(text));
         }
+        // A folder moved away part-way reads as lacking every file after that point, so it must still list.
+        await this.ensureListable(dir);
+        if (read.size === 0) throw new FolderRefusedError('noStoryFiles');
+        await this.files.replaceAll(read);
+    }
+
+    /** Refuses `dir` as unreadable when listing it fails, dropping it while it is still the picked folder. */
+    private async ensureListable(dir: FileSystemDirectoryHandle): Promise<void> {
+        try {
+            await dir.entries().next();
+        } catch (e) {
+            console.warn('[FileSystemService] Listing the picked folder failed', e);
+            if (this.directoryHandle() === dir) this.directoryHandle.set(null);
+            throw new FolderRefusedError('unreadable');
+        }
+    }
+
+    /** `filename`'s text in `dir`, read under its legacy name when only that one is there; `null` when neither is. */
+    private async readStoryFile(dir: FileSystemDirectoryHandle, filename: string): Promise<string | null> {
+        const text = await readFileText(dir, filename);
+        if (text !== null) return text;
+        // //MIGRATION CODE START - Try new filename first, fallback to legacy
+        const legacyName = Object.entries(FILENAME_MIGRATIONS)
+            .find(([, newName]) => newName === filename)?.[0];
+        if (!legacyName) return null;
+        const legacy = await readFileText(dir, legacyName);
+        if (legacy !== null) console.log(`[Migration] Found legacy file: ${legacyName} → saving as ${filename}`);
+        return legacy;
+        // //MIGRATION CODE END
     }
 
 

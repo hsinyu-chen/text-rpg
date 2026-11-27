@@ -3,6 +3,10 @@ import { IdbBootstrap, IdbStore } from './idb-bootstrap.service';
 
 interface FileRow { name: string; content: string; lastModified: number; tokens?: number }
 
+function fileRow(name: string, content: string, tokens?: number): FileRow {
+    return { name, content, tokens, lastModified: Date.now() };
+}
+
 @Injectable({ providedIn: 'root' })
 export class FileRepository {
     private store = new IdbStore<FileRow>(inject(IdbBootstrap).db, 'file_store');
@@ -13,6 +17,11 @@ export class FileRepository {
     clear(): Promise<void> { return this.store.clear(); }
 
     save(name: string, content: string, tokens?: number): Promise<void> {
-        return this.store.put(name, { name, content, tokens, lastModified: Date.now() });
+        return this.store.put(name, fileRow(name, content, tokens));
+    }
+
+    /** Leaves `file_store` holding exactly `files`, by name, in one transaction. */
+    replaceAll(files: ReadonlyMap<string, string>): Promise<void> {
+        return this.store.replaceAll(new Map([...files].map(([name, content]) => [name, fileRow(name, content)])));
     }
 }

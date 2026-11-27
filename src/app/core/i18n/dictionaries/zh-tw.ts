@@ -15,6 +15,8 @@ export const zhTW: TranslationDict = {
         BOOK_LOAD_FAILED: '這本書載入失敗,內容沒有變動。請從書單再開一次。',
         FILE_WRITE_SESSION_CHANGED: '開著的書已經換掉,這次的檔案修改沒有寫入。',
         FOLDER_LOAD_SESSION_CHANGED: '開著的書已經換掉,資料夾沒有載入。',
+        FOLDER_UNREADABLE: '讀不到選擇的資料夾(可能已改名、移走,或沒有讀取權限)。這本書的檔案沒有變動,請重新選擇資料夾。',
+        FOLDER_HAS_NO_STORY_FILES: '選擇的資料夾裡沒有任何劇情檔案。這本書的檔案沒有變動。',
         STATS_YAML_MALFORMED_CARRY_FORWARD: '數值檔格式有誤，已原樣帶到新的一幕；請修正後再繼續。',
         MARKER_NOT_FOUND: '❌ 存檔載入失敗：在 `{{fileName}}` 中找不到 `last_scene` 標記，或檔案內容無效。已重設載入狀態。',
         CLOSE: '關閉',

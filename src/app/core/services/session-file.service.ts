@@ -78,8 +78,9 @@ export class SessionFileService {
     }
 
     /**
-     * Rehydrates in-memory state from `file_store`, after syncing the
-     * already picked folder into it when `fromFolder` is set, and
+     * Rehydrates in-memory state from `file_store`, after replacing it with the
+     * already picked folder's files when `fromFolder` is set (a folder that is
+     * refused or fails to read rejects with `file_store` as it was), and
      * re-establishes KB token counts. Cleans up the remote cache if the KB
      * hash has changed since last save. Sets status to 'loading' first, as
      * the disk sync can be slow, and leaves it there.

@@ -3,7 +3,7 @@ import { GameStateService } from './game-state.service';
 import { BookRepository, type BookUpdate } from './storage/book.repository';
 import { FileRepository } from './storage/file.repository';
 import { ChatHistoryRepository } from './storage/chat-history.repository';
-import { FileSystemService } from './file-system.service';
+import { FileSystemService, FolderRefusedError, type FolderRefusal } from './file-system.service';
 import { LLMProviderRegistryService } from './llm-provider-registry.service';
 import { CacheManagerService } from './cache-manager.service';
 import { MatSnackBar } from '@angular/material/snack-bar';
@@ -96,8 +96,17 @@ function holdsCacheMetadata(stats: Book['stats']): boolean {
 /** Where {@link SessionService.loadFiles} reads the Book's files from: `file_store` as stored, the folder already picked, or a folder the picker opens for. */
 export type FileSource = 'stored' | 'folder' | 'pickFolder';
 
-/** What {@link SessionService.loadFiles} did: loaded the files, left them because the session it was asked for is no longer current, or failed to read or save them. */
-export type FileLoadOutcome = 'loaded' | 'sessionChanged' | 'failed';
+/**
+ * What {@link SessionService.loadFiles} did: loaded the files, left them because the session it was asked for is no
+ * longer current or because the folder was refused, or failed to read or save them.
+ */
+export type FileLoadOutcome = 'loaded' | 'sessionChanged' | 'folderRefused' | 'failed';
+
+/** The message telling the user why a folder was refused. */
+const FOLDER_REFUSAL_MESSAGES: Readonly<Record<FolderRefusal, string>> = {
+    unreadable: 'ui.FOLDER_UNREADABLE',
+    noStoryFiles: 'ui.FOLDER_HAS_NO_STORY_FILES',
+};
 
 /** The session as {@link SessionService.mark} took it; a kept copy leaves it current. */
 export interface SessionMark {
@@ -1100,7 +1109,8 @@ export class SessionService {
      * Given `session`, or for `'pickFolder'` the session at the call, the load runs
      * only while that session is still the current one; otherwise it reads and
      * writes nothing and tells the user. `'stored'` without a mark loads into
-     * whichever session is current by then.
+     * whichever session is current by then. A folder that cannot be listed or
+     * holds no story file changes nothing either, and the user is told why.
      *
      * The try/catch blocks are load-bearing: they preserve the
      * swallow-and-set-error-status contract callers depend on (app.component
@@ -1134,8 +1144,11 @@ export class SessionService {
         });
     }
 
-    /** `'loaded'` once the files are read and, with a current Book, the session's save has run; `'failed'` when either threw. */
-    private async reloadFiles(fromFolder: boolean, bumpTimestamp: boolean): Promise<'loaded' | 'failed'> {
+    /**
+     * `'loaded'` once the files are read and, with a current Book, the session's save has run; `'folderRefused'`,
+     * telling the user why, when the folder was refused; `'failed'` when reading or saving threw.
+     */
+    private async reloadFiles(fromFolder: boolean, bumpTimestamp: boolean): Promise<'loaded' | 'folderRefused' | 'failed'> {
         try {
             await this.sessionFile.loadFilesIntoState(fromFolder);
             if (this.currentBookId()) {
@@ -1144,6 +1157,16 @@ export class SessionService {
             this.state.status.set('idle');
             return 'loaded';
         } catch (e) {
+            if (e instanceof FolderRefusedError) {
+                console.warn(`[SessionService] The folder was refused (${e.reason}); the Book's files are as they were.`);
+                this.state.status.set('idle');
+                this.snackBar.open(
+                    this.i18n.translate(FOLDER_REFUSAL_MESSAGES[e.reason]),
+                    this.i18n.translate('ui.CLOSE'),
+                    { duration: 5000 },
+                );
+                return 'folderRefused';
+            }
             console.error(e);
             this.state.status.set('error');
             return 'failed';

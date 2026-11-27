@@ -63,7 +63,7 @@ export class SidebarFileSyncComponent {
 
         this.loading.show('Loading files from local folder...');
         try {
-            // The session reports a changed session itself.
+            // The session reports a changed session or a refused folder itself.
             const outcome = await this.session.loadFiles('folder', true, session);
             if (outcome === 'loaded') {
                 this.snackBar.open(this.t('loadSuccess'), this.i18n.translate('ui.CLOSE'), { duration: 3000 });

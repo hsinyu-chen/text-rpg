@@ -7,7 +7,7 @@ import { ROOT_COLLECTION_ID, type Book, type ChatMessage, type Scenario } from '
 import { AppConfigStore } from './app-config-store';
 import { CacheManagerService } from './cache-manager.service';
 import { CollectionService } from './collection.service';
-import { FileSystemService } from './file-system.service';
+import { FileSystemService, FolderRefusedError, type FolderRefusal } from './file-system.service';
 import { GameStateService } from './game-state.service';
 import { I18nService } from '../i18n';
 import { LastActiveBookStore } from './last-active-book-store';
@@ -587,13 +587,48 @@ describe('SessionService', () => {
         });
 
         it('answers failed when reading the files fails', async () => {
-            sessionFile.loadFilesIntoState.mockRejectedValueOnce(new Error('NotAllowedError'));
+            sessionFile.loadFilesIntoState.mockRejectedValueOnce(new Error('NotReadableError'));
             vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
             await expect(service.loadFiles('folder', true)).resolves.toBe('failed');
 
             expect(writer.write).not.toHaveBeenCalled();
             expect(state.status()).toBe('error');
+        });
+
+        /** The folder read refuses the folder for `reason`, as the disk sync does once it set the loading state. */
+        function refuseFolder(reason: FolderRefusal): void {
+            sessionFile.loadFilesIntoState.mockImplementationOnce(async () => {
+                state.status.set('loading');
+                throw new FolderRefusedError(reason);
+            });
+            vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        }
+
+        it.each<[FolderRefusal, string]>([
+            ['unreadable', 'ui.FOLDER_UNREADABLE'],
+            ['noStoryFiles', 'ui.FOLDER_HAS_NO_STORY_FILES'],
+        ])('changes nothing and tells why when the folder is refused as %s', async (reason, message) => {
+            refuseFolder(reason);
+
+            await expect(service.loadFiles('folder', true)).resolves.toBe('folderRefused');
+
+            expect(files.save).not.toHaveBeenCalled();
+            expect(writer.write).not.toHaveBeenCalled();
+            expect(state.status()).toBe('idle');
+            expect(snackBar.open).toHaveBeenCalledExactlyOnceWith(message, 'ui.CLOSE', { duration: 5000 });
+        });
+
+        it('changes nothing and tells why when the folder the picker just opened for is refused', async () => {
+            refuseFolder('noStoryFiles');
+
+            await expect(service.loadFiles('pickFolder', true)).resolves.toBe('folderRefused');
+
+            expect(fileSystem.selectDirectory).toHaveBeenCalledOnce();
+            expect(sessionFile.loadFilesIntoState).toHaveBeenCalledExactlyOnceWith(true);
+            expect(writer.write).not.toHaveBeenCalled();
+            expect(state.status()).toBe('idle');
+            expect(snackBar.open).toHaveBeenCalledExactlyOnceWith('ui.FOLDER_HAS_NO_STORY_FILES', 'ui.CLOSE', { duration: 5000 });
         });
 
         it('reads and writes nothing and says so when another Book is current by the time a load given the session reaches the queue', async () => {

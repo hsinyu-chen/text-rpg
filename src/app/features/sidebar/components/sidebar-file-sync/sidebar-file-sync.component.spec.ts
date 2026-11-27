@@ -90,7 +90,15 @@ describe('SidebarFileSyncComponent loading files from the folder', () => {
         expect(snackBar.open).not.toHaveBeenCalled();
     });
 
-    it('says the load failed when the folder could not be read', async () => {
+    it('leaves the message to the session when the folder was refused', async () => {
+        session.loadFiles.mockResolvedValueOnce('folderRefused');
+
+        await makeComponent().loadFilesOnly();
+
+        expect(snackBar.open).not.toHaveBeenCalled();
+    });
+
+    it('says the load failed when reading or saving the files failed', async () => {
         session.loadFiles.mockResolvedValueOnce('failed');
 
         await makeComponent().loadFilesOnly();

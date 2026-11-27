@@ -103,6 +103,16 @@ export async function settled<T>(tx: { readonly done: Promise<void> }, work: Pro
     return result;
 }
 
+/** `step()`, aborting `tx` when it throws so the transaction writes nothing; the step's error is rethrown. */
+export function abortOnThrow<T>(tx: { abort(): void }, step: () => T): T {
+    try {
+        return step();
+    } catch (e: unknown) {
+        tx.abort();
+        throw e;
+    }
+}
+
 /**
  * Generic per-store CRUD helper. Each repository constructs one against the
  * IdbBootstrap handle for its own object store; the type parameters carry the
@@ -146,6 +156,20 @@ export class IdbStore<V> {
     async clear(): Promise<void> {
         const db = await this.dbPromise;
         await db.clear(this.storeName);
+    }
+
+    /** One read-write transaction: clears the store and writes each of `rows` under its key; a write that fails leaves the store as it was. */
+    async replaceAll(rows: ReadonlyMap<string, V>): Promise<void> {
+        const entries = [...rows];
+        const db = await this.dbPromise;
+        const tx = db.transaction(this.storeName, 'readwrite');
+        await settled(tx, (async (): Promise<void> => {
+            const store = tx.objectStore(this.storeName);
+            await store.clear();
+            for (const [key, value] of entries) {
+                await abortOnThrow(tx, () => (store.put as (v: unknown, k: string) => Promise<IDBValidKey>)(value, key));
+            }
+        })());
     }
 
     async getAll(): Promise<V[]> {
