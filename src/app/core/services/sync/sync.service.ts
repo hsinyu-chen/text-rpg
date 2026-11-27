@@ -172,10 +172,11 @@ export class SyncService {
         const promise = fn();
         const slot = { kind, promise };
         this.inFlight = slot;
-        void promise.finally(() => {
+        try {
+            return await promise;
+        } finally {
             if (this.inFlight === slot) this.inFlight = null;
-        });
-        return promise;
+        }
     }
 
     private async runSync(direction: SyncDirection): Promise<SyncReport> {

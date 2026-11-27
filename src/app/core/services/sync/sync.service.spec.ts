@@ -18,6 +18,7 @@ describe('SyncService and the current Book', () => {
     const session = { currentBookId: signal<string | null>('b1'), loadBook: vi.fn(async () => undefined), unloadCurrentSession: vi.fn() };
     const books = { get: vi.fn(async () => ({ lastActiveAt: 7 })), list: vi.fn(async () => []) };
     const reconciler = { reconcileAll: vi.fn(), forcePullAll: vi.fn() };
+    const backend = { authenticate: vi.fn(async () => undefined) };
     let sync: SyncService;
 
     beforeEach(() => {
@@ -33,7 +34,7 @@ describe('SyncService and the current Book', () => {
                 { provide: GameStateService, useValue: { status: signal('idle') } },
                 { provide: PromptCloudSyncService, useValue: { registerBackendResolver: vi.fn() } },
                 { provide: SnapshotService, useValue: { registerBackendResolver: vi.fn(), runRetentionInBackground: vi.fn() } },
-                { provide: SyncBackendResolver, useValue: { getActiveBackend: vi.fn(async () => ({ authenticate: vi.fn(async () => undefined) })) } },
+                { provide: SyncBackendResolver, useValue: { getActiveBackend: vi.fn(async () => backend) } },
                 {
                     provide: AutoSyncScheduler,
                     useValue: { register: vi.fn(), isActive: () => true, notifySyncCompleted: vi.fn(), recordRun: vi.fn() },
@@ -58,6 +59,14 @@ describe('SyncService and the current Book', () => {
 
         expect(session.loadBook).not.toHaveBeenCalled();
         expect(sync.remoteUpdateAvailable()).toEqual({ bookId: 'b1', remoteModifiedAt: 7 });
+    });
+
+    it('rejects a failed sync only to its caller and frees the lock for the next one', async () => {
+        backend.authenticate.mockRejectedValueOnce(new Error('offline'));
+
+        await expect(sync.syncAll()).rejects.toThrow('offline');
+
+        await expect(sync.syncAll()).resolves.toEqual({});
     });
 
     it('reloads a current Book a force pull overwrote without saving the session', async () => {
