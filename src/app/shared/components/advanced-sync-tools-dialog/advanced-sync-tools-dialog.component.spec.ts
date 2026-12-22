@@ -14,6 +14,7 @@ import { BookBackupEntry, BookBackupService } from '@app/core/services/sync/book
 import { SnapshotService } from '@app/core/services/sync/snapshot.service';
 import { SYNC_BACKENDS } from '@app/core/services/sync/sync-backends.providers';
 import { SyncService } from '@app/core/services/sync/sync.service';
+import type { SnapshotMeta, SyncError } from '@app/core/services/sync/sync.types';
 import { InMemoryKVStore } from '@app/core/testing/in-memory-kv-store';
 import { AdvancedSyncToolsDialogComponent } from './advanced-sync-tools-dialog.component';
 
@@ -30,6 +31,10 @@ describe('AdvancedSyncToolsDialogComponent', () => {
         restoreAsNew: vi.fn<BookBackupService['restoreAsNew']>(),
         remove: vi.fn<BookBackupService['remove']>(),
     };
+    const sync = {
+        forcePullAll: vi.fn<SyncService['forcePullAll']>(),
+        restoreSnapshot: vi.fn<SyncService['restoreSnapshot']>(),
+    };
     const confirm = vi.fn<DialogService['confirm']>();
     const snackBar = { open: vi.fn() };
     let overlay: HTMLElement;
@@ -44,7 +49,7 @@ describe('AdvancedSyncToolsDialogComponent', () => {
                 { provide: KVStore, useValue: new InMemoryKVStore({ app_interface_language: 'en', sync_backend: 'file' }) },
                 { provide: SnapshotService, useValue: { getDeviceId: () => 'device-1', listSnapshots: async () => [] } },
                 { provide: BookBackupService, useValue: backups },
-                { provide: SyncService, useValue: {} },
+                { provide: SyncService, useValue: sync },
                 { provide: SYNC_BACKENDS, useValue: { id: 'file', label: 'Local Folder', supportsBackgroundSync: true }, multi: true },
                 { provide: GameStateService, useValue: { isBusy: signal(false) } },
                 { provide: DialogService, useValue: { confirm } },
@@ -68,10 +73,59 @@ describe('AdvancedSyncToolsDialogComponent', () => {
         TestBed.tick();
     }
 
-    async function open(tab = 0): Promise<void> {
-        TestBed.inject(MatDialog).open(AdvancedSyncToolsDialogComponent).componentInstance.selectedTab = tab;
+    async function open(tab = 0): Promise<AdvancedSyncToolsDialogComponent> {
+        const { componentInstance } = TestBed.inject(MatDialog).open(AdvancedSyncToolsDialogComponent);
+        componentInstance.selectedTab = tab;
         await settle();
+        return componentInstance;
     }
+
+    const SNAPSHOT: SnapshotMeta = { id: 'snap-1', createdAt: 1, trigger: 'manual' } as SnapshotMeta;
+
+    describe.each<[string, 'forcePullAll' | 'restoreSnapshot', (dialog: AdvancedSyncToolsDialogComponent) => Promise<void>, string, string]>([
+        ['a force pull', 'forcePullAll', dialog => dialog.runForcePull(), 'Force Pull done.', 'Force Pull had 1 error(s)'],
+        ['a restore', 'restoreSnapshot', dialog => dialog.restore(SNAPSHOT), 'Snapshot restored.', 'The cloud is restored, but this device had 1 error(s)'],
+    ])('%s', (_what, method, run, done, failed) => {
+        beforeEach(() => {
+            confirm.mockResolvedValue(true);
+            vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        });
+
+        it('says it is done and lists the versions it replaced', async () => {
+            sync[method].mockResolvedValue({ downloaded: 2, deletedLocal: 1, errors: [] });
+            const dialog = await open(BACKUPS_TAB);
+            backups.list.mockResolvedValue([ENTRIES[1]]);
+
+            await run(dialog);
+            await settle();
+
+            expect(snackBar.open).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(done), expect.any(String), { duration: expect.any(Number) });
+            expect(overlay.textContent).toContain('1 version(s)');
+        });
+
+        it('tells of the Books it left as an error, with what it did', async () => {
+            const errors: SyncError[] = [{ resource: 'book', id: 'b1', op: 'download', message: 'full' }];
+            sync[method].mockResolvedValue({ downloaded: 2, deletedLocal: 1, errors });
+
+            await run(await open());
+
+            expect(snackBar.open).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(failed), expect.any(String), { panelClass: ['snackbar-error'] });
+            expect(snackBar.open.mock.calls[0][0]).toContain('Downloaded: 2, Removed local: 1.');
+            expect(console.error).toHaveBeenCalledWith(expect.any(String), errors);
+        });
+
+        it('lists the versions it replaced before it stopped', async () => {
+            sync[method].mockRejectedValue(new Error('offline'));
+            const dialog = await open(BACKUPS_TAB);
+            backups.list.mockResolvedValue([ENTRIES[1]]);
+
+            await run(dialog);
+            await settle();
+
+            expect(snackBar.open).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('offline'), expect.any(String), { panelClass: ['snackbar-error'] });
+            expect(overlay.textContent).toContain('1 version(s)');
+        });
+    });
 
     it('names the backend in use as it names itself, a local folder as Local Folder', async () => {
         await open();

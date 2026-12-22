@@ -361,6 +361,7 @@ export class SyncService {
      * match, as {@link forcePullAll} does, the open session saved before anything else.
      * Automatic syncs triggered before it ends are dropped; *other devices*
      * are not blocked, so the UI must warn the user to pause auto-sync there.
+     * Resolves what the pull did; its errors leave the cloud restored.
      *
      * @param opts.skipPreRestoreSnapshot Skip the pre-restore safety
      * snapshot. Default false; pass true after the user confirmed via UI
@@ -370,7 +371,7 @@ export class SyncService {
     async restoreSnapshot(
         snapshotId: string,
         opts: { skipPreRestoreSnapshot?: boolean } = {}
-    ): Promise<void> {
+    ): Promise<ForcePullReport> {
         return this.runExclusive(async () => {
             try {
                 await this.saveOpenBook();
@@ -389,17 +390,11 @@ export class SyncService {
                 const report = await this.runForcePull();
                 this.snapshot.runRetentionInBackground();
 
-                // runForcePull already handled active-book reload via its
-                // activeBookGone / activeBookOverwritten branches. Nothing
-                // extra to do here, but warn if it logged errors.
-                if (report.errors.length > 0) {
-                    console.warn('[SyncService] restoreSnapshot: forcePull surfaced errors', report.errors);
-                }
-
                 // Stamp lastSyncAt + clear failure counter together. Without
                 // this the visibility-cooldown re-trigger fires an immediate
                 // redundant sync against just-restored state.
                 this.scheduler.notifySyncCompleted();
+                return report;
             } finally {
                 // Dropped at the end, so that a sync triggered during the restore doesn't follow it.
                 this.scheduler.cancel();

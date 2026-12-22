@@ -476,6 +476,7 @@ export const zhTW: TranslationDict = {
         forcePullDoneSummary: '強制拉取完成。下載：{{downloaded}}，移除本機：{{deletedLocal}}。',
         forcePushErrorSummary: '強制推送發生 {{count}} 個錯誤 — 請看 console。上傳：{{uploaded}}，移除遠端：{{deletedRemote}}。',
         forcePullErrorSummary: '強制拉取發生 {{count}} 個錯誤 — 請看 console。下載：{{downloaded}}，移除本機：{{deletedLocal}}。',
+        restoreErrorSummary: '雲端已還原，但這台裝置套用時發生 {{count}} 個錯誤 — 請看 console。下載：{{downloaded}}，移除本機：{{deletedLocal}}。其他裝置：請觸發「全部同步」或重啟 App 以套用變更。',
         snapshotPreOpFailedTitle: '快照失敗',
         snapshotPreOpContinueBtn: '不建快照繼續',
         snapshotPushFailedBody: '推送前的保險快照失敗：\n\n{{error}}\n\n要在沒有快照的狀況下繼續強制推送嗎？這代表雲端不會有可還原的備份。',

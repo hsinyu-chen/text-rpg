@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatMessage } from '../../models/types';
 import { SyncWorld, buildBook, textsOf, type FakeBlobStore, type SyncDevice } from '../../testing/sync-devices';
 import { UNSEEN_REMOTE } from './sync-baseline.store';
-import type { SyncDirection } from './sync.types';
+import type { ForcePullReport, SyncDirection } from './sync.types';
 
 const DIRECTIONS: readonly SyncDirection[] = ['two-way', 'pull-only', 'push-only'];
 
@@ -36,7 +36,7 @@ describe('Restoring a snapshot and forcing a pull', () => {
     };
     const cannotKeep = (device: SyncDevice) => vi.spyOn(device.kept, 'set').mockImplementation(() => { throw new Error('full'); });
 
-    describe.each<[string, (device: SyncDevice) => Promise<unknown>]>([
+    describe.each<[string, (device: SyncDevice) => Promise<ForcePullReport>]>([
         ['a restore', device => device.act(() => device.sync.restoreSnapshot(snapshot))],
         ['a force pull', device => device.act(() => device.sync.forcePullAll())],
     ])('%s', (_what, run) => {
@@ -105,6 +105,8 @@ describe('Restoring a snapshot and forcing a pull', () => {
         });
 
         describe('that cannot keep a version', () => {
+            let report: ForcePullReport;
+
             beforeEach(async () => {
                 await a.play('X', 'unsent');
                 await a.nameCollection('mine', 'Mine');
@@ -114,12 +116,16 @@ describe('Restoring a snapshot and forcing a pull', () => {
                 a.put({ ...a.book('only'), collectionId: 'mine' });
                 world.tick();
                 const full = cannotKeep(a);
-                await run(a);
+                report = await run(a);
                 full.mockRestore();
                 world.tick();
             });
 
-            it('leaves those Books as they were, and the Collection one of them is in', () => {
+            it('leaves those Books as they were, and the Collection one of them is in, and reports them', () => {
+                expect(report.errors).toEqual([
+                    { resource: 'book', id: 'X', op: 'download', message: 'full' },
+                    { resource: 'book', id: 'only', op: 'delete', message: 'full' },
+                ]);
                 expect([a.texts('X'), a.texts('only'), a.kept.size]).toEqual([['first', 'unsent', 'kb'], ['only here', 'kb'], 0]);
                 expect([...a.collections.keys()]).toEqual(['mine', 'root']);
                 expect(a.baseline('X')).toEqual({ local: a.book('X').lastActiveAt, remote: UNSEEN_REMOTE });

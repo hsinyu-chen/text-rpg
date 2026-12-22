@@ -215,7 +215,7 @@ export class AdvancedSyncToolsDialogComponent {
         this.busy.set(true);
         try {
             await this.runForcePullCore(false);
-            await this.refreshSnapshots();
+            await Promise.all([this.refreshSnapshots(), this.refreshBackups()]);
         } finally {
             this.busy.set(false);
         }
@@ -277,7 +277,7 @@ export class AdvancedSyncToolsDialogComponent {
         this.busy.set(true);
         try {
             await this.runRestoreCore(s, false);
-            await this.refreshSnapshots();
+            await Promise.all([this.refreshSnapshots(), this.refreshBackups()]);
         } finally {
             this.busy.set(false);
         }
@@ -286,13 +286,26 @@ export class AdvancedSyncToolsDialogComponent {
     private async runRestoreCore(s: SnapshotMeta, skipPreRestoreSnapshot: boolean) {
         this.loading.show(this.t('restoringMessage'));
         try {
-            await this.syncService.restoreSnapshot(s.id, { skipPreRestoreSnapshot });
+            const report = await this.syncService.restoreSnapshot(s.id, { skipPreRestoreSnapshot });
             this.loading.hide();
-            this.snackBar.open(
-                this.t('snapshotRestoredMessage'),
-                this.i18n.translate('ui.CLOSE'),
-                { duration: 8000 }
-            );
+            if (report.errors.length > 0) {
+                console.error('[AdvancedSyncTools] restoreSnapshot errors:', report.errors);
+                this.snackBar.open(
+                    this.t('restoreErrorSummary', {
+                        count: report.errors.length,
+                        downloaded: report.downloaded,
+                        deletedLocal: report.deletedLocal,
+                    }),
+                    this.i18n.translate('ui.CLOSE'),
+                    { panelClass: ['snackbar-error'] }
+                );
+            } else {
+                this.snackBar.open(
+                    this.t('snapshotRestoredMessage'),
+                    this.i18n.translate('ui.CLOSE'),
+                    { duration: 8000 }
+                );
+            }
         } catch (e) {
             this.loading.hide();
             if (e instanceof SnapshotPreOpError) {

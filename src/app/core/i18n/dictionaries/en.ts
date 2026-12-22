@@ -476,6 +476,7 @@ export const en: TranslationDict = {
         forcePullDoneSummary: 'Force Pull done. Downloaded: {{downloaded}}, Removed local: {{deletedLocal}}.',
         forcePushErrorSummary: 'Force Push had {{count}} error(s) — see console. Uploaded: {{uploaded}}, Removed remote: {{deletedRemote}}.',
         forcePullErrorSummary: 'Force Pull had {{count}} error(s) — see console. Downloaded: {{downloaded}}, Removed local: {{deletedLocal}}.',
+        restoreErrorSummary: 'The cloud is restored, but this device had {{count}} error(s) taking it over — see console. Downloaded: {{downloaded}}, Removed local: {{deletedLocal}}. Other devices: please trigger Sync All or restart the app to pick up the change.',
         snapshotPreOpFailedTitle: 'Snapshot failed',
         snapshotPreOpContinueBtn: 'Continue without snapshot',
         snapshotPushFailedBody: 'The pre-push safety snapshot failed:\n\n{{error}}\n\nContinue with force push anyway? You will not have a backup of cloud state to restore.',
