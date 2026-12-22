@@ -13,17 +13,20 @@ import { SnapshotService } from './snapshot.service';
 import { SyncBackendResolver } from './sync-backend-resolver.service';
 import { SyncReconciler } from './sync-reconciler.service';
 import { SyncService } from './sync.service';
+import { AutoSyncMode } from './sync.types';
 
 describe('SyncService and the current Book', () => {
     const session = { currentBookId: signal<string | null>('b1'), loadBook: vi.fn(async () => undefined), unloadCurrentSession: vi.fn() };
     const books = { get: vi.fn(async () => ({ lastActiveAt: 7 })), list: vi.fn(async () => []) };
     const reconciler = { reconcileAll: vi.fn(), forcePullAll: vi.fn() };
     const backend = { authenticate: vi.fn(async () => undefined) };
+    const s3Mode = signal<AutoSyncMode>('two-way');
     let sync: SyncService;
 
     beforeEach(() => {
         vi.clearAllMocks();
         session.currentBookId.set('b1');
+        s3Mode.set('two-way');
         reconciler.reconcileAll.mockResolvedValue({ totals: {}, downloadedBookIds: new Set(['b1']), deletedBookIds: new Set() });
         TestBed.configureTestingModule({
             providers: [
@@ -34,10 +37,13 @@ describe('SyncService and the current Book', () => {
                 { provide: GameStateService, useValue: { status: signal('idle') } },
                 { provide: PromptCloudSyncService, useValue: { registerBackendResolver: vi.fn() } },
                 { provide: SnapshotService, useValue: { registerBackendResolver: vi.fn(), runRetentionInBackground: vi.fn() } },
-                { provide: SyncBackendResolver, useValue: { getActiveBackend: vi.fn(async () => backend) } },
+                {
+                    provide: SyncBackendResolver,
+                    useValue: { getActiveBackend: vi.fn(async () => backend), activeBackendId: () => 's3', autoSyncMode: () => ({ s3: s3Mode() }) },
+                },
                 {
                     provide: AutoSyncScheduler,
-                    useValue: { register: vi.fn(), isActive: () => true, notifySyncCompleted: vi.fn(), recordRun: vi.fn() },
+                    useValue: { register: vi.fn(), isActive: () => s3Mode() !== 'off', notifySyncCompleted: vi.fn(), recordRun: vi.fn() },
                 },
                 { provide: KVStore, useValue: new InMemoryKVStore() },
             ],
@@ -52,6 +58,22 @@ describe('SyncService and the current Book', () => {
 
         expect(session.loadBook).toHaveBeenCalledExactlyOnceWith('b1', true);
         expect(sync.remoteUpdateAvailable()).toBeNull();
+    });
+
+    it.each<AutoSyncMode>(['two-way', 'pull-only', 'push-only'])('runs the boot sync in the auto-sync mode %s', async mode => {
+        s3Mode.set(mode);
+
+        await sync.bootSync();
+
+        expect(reconciler.reconcileAll).toHaveBeenCalledExactlyOnceWith(backend, mode);
+    });
+
+    it('runs no boot sync while auto-sync is off', async () => {
+        s3Mode.set('off');
+
+        await sync.bootSync();
+
+        expect(reconciler.reconcileAll).not.toHaveBeenCalled();
     });
 
     it('only offers a current Book a later sync downloaded', async () => {
