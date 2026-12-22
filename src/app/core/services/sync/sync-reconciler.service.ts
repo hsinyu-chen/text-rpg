@@ -126,6 +126,7 @@ export class SyncReconciler {
      */
     async forcePushAll(backend: SyncBackend, baseline: SyncBaseline): Promise<ForcePushReport> {
         const report: ForcePushReport = { uploaded: 0, deletedRemote: 0, errors: [] };
+        const pending = this.pendingDeletions();
 
         for (const resource of RESOURCES) {
             const adapter = this.adapters.get(resource);
@@ -182,8 +183,7 @@ export class SyncReconciler {
             bookBaseline?.retainOnly(localIds);
         }
 
-        // Pending deletions are now redundant — anything we wanted gone is gone.
-        this.tombstones.clearAll();
+        this.settleAll(pending);
 
         return report;
     }
@@ -200,6 +200,7 @@ export class SyncReconciler {
     async forcePullAll(backend: SyncBackend, activeBookId: string | null, baseline: SyncBaseline): Promise<ForcePullResult> {
         const report: ForcePullReport = { downloaded: 0, deletedLocal: 0, errors: [] };
         const onlyHere: Record<SyncResource, string[]> = { collection: [], book: [] };
+        const pending = this.pendingDeletions();
         let activeBookGone = false;
         let activeBookOverwritten = false;
 
@@ -235,10 +236,18 @@ export class SyncReconciler {
         const inUse = new Set([ROOT_COLLECTION_ID, ...(await this.adapters.get('book').list() as Book[]).map(b => b.collectionId)]);
         for (const id of onlyHere.collection) if (!inUse.has(id)) await this.removeOnlyHere('collection', id, report);
 
-        // Pending deletions are obsolete after a force pull.
-        this.tombstones.clearAll();
+        this.settleAll(pending);
 
         return { report, activeBookGone, activeBookOverwritten };
+    }
+
+    /** The deletions waiting now: a forced push or pull makes both sides the same whatever they say, and drops them once it is done. */
+    private pendingDeletions(): Record<SyncResource, PendingDeletion[]> {
+        return { collection: this.tombstones.read('collection'), book: this.tombstones.read('book') };
+    }
+
+    private settleAll(pending: Record<SyncResource, PendingDeletion[]>): void {
+        for (const resource of RESOURCES) this.tombstones.settle(resource, pending[resource]);
     }
 
     /** Deletes what a force pull found only on this device; resolves whether it is gone, the report telling of a failure. */

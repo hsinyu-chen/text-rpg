@@ -384,9 +384,6 @@ export class SyncService {
 
                 await backend.restoreSnapshot(snapshotId);
 
-                // runForcePull → reconciler.forcePullAll already wipes
-                // tombstones (they're stale: restore wrote fresh tombstones
-                // at Date.now() on cloud, predating any local pending).
                 const report = await this.runForcePull();
                 this.snapshot.runRetentionInBackground();
 

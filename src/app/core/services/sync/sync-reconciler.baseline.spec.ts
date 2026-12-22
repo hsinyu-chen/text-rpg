@@ -605,6 +605,46 @@ describe('SyncReconciler over a Book both sides hold', () => {
         });
     });
 
+    describe.each<[string, () => Promise<{ errors: unknown[] }>]>([
+        ['a forced push', () => device.act(() => device.sync.forcePushAll({ skipSnapshot: true }))],
+        ['a forced pull', () => device.act(() => device.sync.forcePullAll({ skipSnapshot: true }))],
+    ])('%s', (_what, force) => {
+        beforeEach(async () => {
+            for (const id of ['X', 'Y']) await device.create(id, [id]);
+            await device.runSync();
+            world.tick();
+        });
+
+        it('drops every deletion that waited when it began', async () => {
+            device.pending.write('collection', [{ id: 'c', deletedAt: 1 }]);
+            // Of a Book on both sides, of one nowhere, as an old build stored it, and one that tells no Book.
+            device.kv.set('pending_book_deletions', JSON.stringify([{ id: 'X', deletedAt: 1 }, { id: 'nowhere', deletedAt: 1 }, 'Y', { id: 'no time' }, {}]));
+
+            expect(await force()).toMatchObject({ errors: [] });
+
+            expect(['pending_book_deletions', 'pending_collection_deletions'].map(key => device.kv.get(key))).toEqual(['[]', '[]']);
+            expect([[...device.books.keys()], cloud.books().map(b => b.id)]).toEqual([['X', 'Y'], ['X', 'Y']]);
+        });
+
+        it.each([['with none waiting', false], ['with an earlier one of the same Book waiting', true]])('leaves a deletion made meanwhile to the next sync, %s', async (_when, earlier) => {
+            if (earlier) device.pending.write('book', [{ id: 'Y', deletedAt: 1 }]);
+            const once = async () => {
+                cloud.beforeRead = cloud.beforeWrite = null;
+                await device.remove('Y');
+            };
+            cloud.beforeRead = cloud.beforeWrite = once;
+
+            await force();
+            expect(device.pending.read('book').map(p => p.id)).toEqual(['Y']);
+
+            for (let i = 0; i < 2; i++) {
+                world.tick();
+                await device.runSync();
+            }
+            expect([[...device.books.keys()], cloud.books().map(b => b.id), device.pending.read('book')]).toEqual([['X'], ['X'], []]);
+        });
+    });
+
     describe('times that differ from the version\'s own', () => {
         it('neither loops nor copies when the server cuts the listed time to whole seconds', async () => {
             cloud.listedMeta = meta => (meta['last-active'] ? { 'last-active': String(Math.floor(Number(meta['last-active']) / 1000) * 1000) } : meta);

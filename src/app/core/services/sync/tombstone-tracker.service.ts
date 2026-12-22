@@ -113,23 +113,6 @@ export class SyncTombstoneTracker {
     }
 
     /**
-     * Drop everything. Called after force-push / force-pull / restore where
-     * the pending list is no longer meaningful (force ops bypass the
-     * tombstone propagation path).
-     */
-    clear(resource: SyncResource): void {
-        this.write(resource, []);
-    }
-
-    /**
-     * Drop pending lists for every resource. Convenience wrapper for the
-     * force-push / force-pull / restore flows that always wipe both.
-     */
-    clearAll(): void {
-        for (const r of ALL_RESOURCES) this.clear(r);
-    }
-
-    /**
      * Flatten all pending deletions across resources into the snapshot
      * payload shape. Used by the local snapshot builder so it doesn't have
      * to know which resources exist.
