@@ -59,11 +59,7 @@ export class FileSyncBackend extends GenericSyncBackend {
             id: 'file',
             label: 'Local Folder',
             authActionLabel: () => i18n.translate('sync.file.grantPermissionBtn'),
-            // Auto-sync only runs while the FSA grant is 'granted' — see
-            // AutoSyncScheduler.isActive(), which gates on isAuthenticated().
-            // Persistent grants ("Allow on every visit") survive reload;
-            // transient grants don't, and the scheduler stays dormant
-            // until the user re-grants from a click.
+            // Automatic syncs are skipped unless the FSA grant is 'granted'. A transient grant doesn't survive a reload; "Allow on every visit" does.
             supportsBackgroundSync: true,
             blob,
             lifecycle: makeFileLifecycle(permission),

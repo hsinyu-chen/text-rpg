@@ -1,0 +1,323 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { signal } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+import { MatSnackBar } from '@angular/material/snack-bar';
+import { InMemoryKVStore } from '../../testing/in-memory-kv-store';
+import { CollectionService } from '../collection.service';
+import { GameStateService } from '../game-state.service';
+import { KVStore } from '../kv/kv-store';
+import { SessionService } from '../session.service';
+import { BookRepository } from '../storage/book.repository';
+import { AutoSyncScheduler } from './auto-sync-scheduler.service';
+import { PromptCloudSyncService } from './prompt-cloud-sync.service';
+import { SnapshotService } from './snapshot.service';
+import { SYNC_BACKENDS } from './sync-backends.providers';
+import { SyncReconciler } from './sync-reconciler.service';
+import { SyncService } from './sync.service';
+import type { SyncBackend, SyncBackendId, SyncDirection } from './sync.types';
+
+const MAX_FAILURES = 3;
+const DEBOUNCE_MS = 60_000;
+
+function backend(id: SyncBackendId) {
+    return {
+        id,
+        label: id,
+        supportsBackgroundSync: id !== 'gdrive',
+        isReady: () => true,
+        isAuthenticated: vi.fn(() => true),
+        configFingerprint: () => id,
+        initAsync: vi.fn(async () => undefined),
+        authenticate: vi.fn(async () => undefined),
+        restoreSnapshot: vi.fn(async () => undefined),
+    };
+}
+
+/** Long enough for every run that can start to have started and ended. */
+const settle = () => new Promise<void>(resolve => setTimeout(resolve, 10));
+
+/** `SyncService`, the scheduler and the resolver as they are, on a push-only local folder; S3 is pull-only and Google Drive runs no automatic sync. */
+describe('AutoSyncScheduler and SyncService', () => {
+    const snackBar = { open: vi.fn() };
+    const status = signal<string>('idle');
+    /** What reached a source, in order. */
+    let runs: string[];
+    /** What every run waits on before it ends. */
+    let gate: Promise<void>;
+    let file: ReturnType<typeof backend>;
+    let gdrive: ReturnType<typeof backend>;
+    let kv: InMemoryKVStore;
+    let sync: SyncService;
+    let scheduler: AutoSyncScheduler;
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        status.set('idle');
+        runs = [];
+        gate = Promise.resolve();
+        file = backend('file');
+        gdrive = backend('gdrive');
+        kv = new InMemoryKVStore({ app_interface_language: 'en', sync_backend: 'file', sync_auto_file: 'push-only', sync_auto_s3: 'pull-only' });
+        const reach = async <T>(run: string, result: T): Promise<T> => {
+            runs.push(run);
+            await gate;
+            return result;
+        };
+        TestBed.configureTestingModule({
+            providers: [
+                { provide: KVStore, useValue: kv },
+                ...[gdrive, file, backend('s3')].map(b => ({ provide: SYNC_BACKENDS, useValue: b, multi: true })),
+                { provide: MatSnackBar, useValue: snackBar },
+                {
+                    provide: SyncReconciler,
+                    useValue: {
+                        reconcileAll: (to: SyncBackend, direction: SyncDirection) => reach(`${to.id} ${direction}`, {
+                            totals: { uploaded: 0, downloaded: 0, deleted: 0, errors: [] },
+                            downloadedBookIds: new Set(), deletedBookIds: new Set(),
+                        }),
+                        forcePushAll: (to: SyncBackend) => reach(`${to.id} force push`, { errors: [] }),
+                        forcePullAll: (to: SyncBackend) => reach(`${to.id} force pull`, { report: { errors: [] }, activeBookGone: false, activeBookOverwritten: false }),
+                    },
+                },
+                { provide: SessionService, useValue: { lastSavedAt: signal(0), currentBookId: signal(null) } },
+                { provide: BookRepository, useValue: {} },
+                { provide: CollectionService, useValue: { load: vi.fn(async () => undefined) } },
+                { provide: GameStateService, useValue: { status } },
+                { provide: PromptCloudSyncService, useValue: { registerBackendResolver: vi.fn() } },
+                { provide: SnapshotService, useValue: { registerBackendResolver: vi.fn(), runRetentionInBackground: vi.fn() } },
+            ],
+        });
+        sync = TestBed.inject(SyncService);
+        scheduler = TestBed.inject(AutoSyncScheduler);
+        // The first look at each source's configuration clears the failure count, as at app start.
+        TestBed.tick();
+    });
+
+    afterEach(() => {
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+    });
+
+    /** Holds every run from now on until the returned function is called. */
+    function hold(): () => void {
+        let release!: () => void;
+        gate = new Promise(resolve => { release = resolve; });
+        return release;
+    }
+
+    describe('the direction an automatic sync goes', () => {
+        it('is the mode of the chosen source', () => {
+            expect(scheduler.activeDirection()).toBe('push-only');
+
+            sync.setActiveBackend('s3');
+
+            expect(scheduler.activeDirection()).toBe('pull-only');
+        });
+
+        it.each<[string, () => void]>([
+            ['the source runs no automatic sync', () => sync.setActiveBackend('gdrive')],
+            ['the mode is off', () => sync.setAutoSyncMode('file', 'off')],
+            ['the access to the source lapsed', () => file.isAuthenticated.mockReturnValue(false)],
+            ['what was triggered is cancelled', () => scheduler.cancel()],
+        ])('is none while %s', (_case, change) => {
+            change();
+
+            expect(scheduler.activeDirection()).toBeNull();
+        });
+    });
+
+    describe('failures', () => {
+        it('turns auto-sync off after three runs fail in a row, and says so once', async () => {
+            file.authenticate.mockRejectedValue(new Error('offline'));
+
+            for (let i = 0; i < MAX_FAILURES; i++) {
+                expect(kv.get('sync_auto_file')).toBe('push-only');
+                scheduler.schedule(true);
+                await settle();
+            }
+
+            expect(kv.get('sync_auto_file')).toBe('off');
+            expect(snackBar.open).toHaveBeenCalledOnce();
+        });
+
+        it('counts a skipped run neither as a failure nor as a completed sync', async () => {
+            const completed = vi.spyOn(scheduler, 'notifySyncCompleted');
+            status.set('generating');
+
+            for (let i = 0; i < MAX_FAILURES; i++) {
+                scheduler.schedule(true);
+                await settle();
+            }
+
+            expect(runs).toEqual([]);
+            expect(completed).not.toHaveBeenCalled();
+            expect(console.warn).not.toHaveBeenCalled();
+            expect(kv.get('sync_auto_file')).toBe('push-only');
+        });
+    });
+
+    describe.each<[string, () => unknown]>([
+        ['an automatic sync', () => scheduler.schedule(true)],
+        ['a manual sync', () => sync.syncAll()],
+        ['a force push', () => sync.forcePushAll({ skipSnapshot: true })],
+    ])('an automatic sync queued behind %s', (_case, start) => {
+        it.each<[string, () => void, string[]]>([
+            ['runs as triggered while nothing changes', () => undefined, ['file push-only']],
+            ['follows the source chosen meanwhile, in its own direction', () => sync.setActiveBackend('s3'), ['s3 pull-only']],
+            ['runs nowhere once a source that runs no automatic sync is chosen', () => sync.setActiveBackend('gdrive'), []],
+            ['runs nowhere once a source whose mode is off is chosen', () => {
+                sync.setAutoSyncMode('s3', 'off');
+                sync.setActiveBackend('s3');
+            }, []],
+            ['runs nowhere once the mode is off', () => sync.setAutoSyncMode('file', 'off'), []],
+            ['runs nowhere while a turn is generated', () => status.set('generating'), []],
+        ])('%s', async (_what, change, expected) => {
+            const release = hold();
+            void start();
+            await settle();
+            expect(runs).toHaveLength(1);
+            scheduler.schedule(true);
+            await settle();
+
+            change();
+            release();
+            await settle();
+
+            expect(runs.slice(1)).toEqual(expected);
+            expect(gdrive.initAsync).not.toHaveBeenCalled();
+            expect(console.warn).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('around a restore', () => {
+        const restore = () => sync.restoreSnapshot('snap-1', { skipPreRestoreSnapshot: true });
+
+        it('drops a sync triggered while the restore waits for its turn', async () => {
+            const release = hold();
+            void sync.syncAll();
+            await settle();
+            const restored = restore();
+            scheduler.schedule(true);
+            await settle();
+
+            release();
+            await restored;
+            await settle();
+
+            expect(runs).toEqual(['file two-way', 'file force pull']);
+        });
+
+        it('drops a sync triggered while the restore runs, and runs the next one', async () => {
+            const release = hold();
+            const restored = restore();
+            await settle();
+            scheduler.schedule(true);
+            await settle();
+
+            release();
+            await restored;
+            await settle();
+            expect(runs).toEqual(['file force pull']);
+
+            scheduler.schedule(true);
+            await settle();
+            expect(runs).toEqual(['file force pull', 'file push-only']);
+        });
+
+        it('drops the sync of a save made before the restore, its wait ending after it', async () => {
+            vi.useFakeTimers();
+            scheduler.schedule();
+            await restore();
+
+            await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
+
+            expect(runs).toEqual(['file force pull']);
+        });
+
+        it('leaves a flush after the restore nothing to run from a save made before it', async () => {
+            scheduler.schedule();
+            await restore();
+
+            scheduler.flush();
+            await settle();
+
+            expect(runs).toEqual(['file force pull']);
+        });
+    });
+
+    describe('the wait after a save', () => {
+        beforeEach(() => {
+            vi.useFakeTimers();
+        });
+
+        it('runs one sync once no save came for a minute, on the source chosen by then', async () => {
+            scheduler.schedule();
+            await vi.advanceTimersByTimeAsync(DEBOUNCE_MS - 1);
+            scheduler.schedule();
+            sync.setActiveBackend('s3');
+            await vi.advanceTimersByTimeAsync(DEBOUNCE_MS - 1);
+            expect(runs).toEqual([]);
+
+            await vi.advanceTimersByTimeAsync(1);
+
+            expect(runs).toEqual(['s3 pull-only']);
+        });
+
+        it('is cut short by a flush, which does nothing without a save waiting', async () => {
+            scheduler.flush();
+            await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
+            expect(runs).toEqual([]);
+
+            scheduler.schedule();
+            scheduler.flush();
+            await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
+
+            expect(runs).toEqual(['file push-only']);
+        });
+    });
+
+    describe('the sync at start-up', () => {
+        it.each<SyncDirection>(['two-way', 'pull-only', 'push-only'])('goes the way of the %s mode', async mode => {
+            sync.setAutoSyncMode('file', mode);
+
+            await sync.bootSync();
+
+            expect(runs).toEqual([`file ${mode}`]);
+        });
+
+        it('does not run while the mode is off', async () => {
+            sync.setAutoSyncMode('file', 'off');
+
+            await sync.bootSync();
+
+            expect(runs).toEqual([]);
+        });
+
+        it('does not run once the mode is turned off while it waits for its turn', async () => {
+            const release = hold();
+            void sync.forcePushAll({ skipSnapshot: true });
+            await settle();
+            const booted = sync.bootSync();
+
+            sync.setAutoSyncMode('file', 'off');
+            release();
+            await booted;
+
+            expect(runs).toEqual(['file force push']);
+        });
+
+        it('counts its failure with those of the automatic syncs', async () => {
+            file.authenticate.mockRejectedValue(new Error('offline'));
+            for (let i = 1; i < MAX_FAILURES; i++) {
+                scheduler.schedule(true);
+                await settle();
+            }
+            expect(kv.get('sync_auto_file')).toBe('push-only');
+
+            await sync.bootSync();
+
+            expect(kv.get('sync_auto_file')).toBe('off');
+        });
+    });
+});

@@ -19,6 +19,9 @@ export interface RemoteUpdateAvailable {
     remoteModifiedAt: number;
 }
 
+/** What a sync does with a newer version of the open Book it downloaded: load it at once, or offer it to the user. */
+type OpenBookUpdate = 'reload' | 'offer';
+
 /**
  * Sync orchestration façade. Owns the public API surface (syncAll,
  * forcePush, forcePull, restoreSnapshot, settings/prompts blobs), the
@@ -48,15 +51,6 @@ export class SyncService {
     remoteUpdateAvailable = signal<RemoteUpdateAvailable | null>(null);
 
     private inFlight: { kind: 'sync' | 'forcePush' | 'forcePull' | 'restore' | 'auxiliary'; promise: Promise<unknown> } | null = null;
-    /**
-     * Set true while restoreSnapshot is rewriting state. Auto-sync would
-     * race with the restore (its in-flight reads / writes get mixed in,
-     * potentially propagating mid-restore garbage to other devices), so we
-     * gate scheduling on this flag and refuse to schedule new runs until
-     * restore is done.
-     */
-    private restoreInProgress = false;
-    private isInitialSync = false;
 
     constructor() {
         // PromptCloudSyncService and SnapshotService both stay out of the
@@ -65,24 +59,15 @@ export class SyncService {
         this.promptCloudSync.registerBackendResolver(() => this.backends.getActiveBackend());
         this.snapshot.registerBackendResolver(() => this.backends.getActiveBackend());
 
-        // Auto-sync scheduling lives in AutoSyncScheduler. It owns the
-        // visibility-change listener and the debounce pipeline; we hand
-        // it our `syncAll` runner + a `restoreInProgress` precondition
-        // probe (the scheduler is providedIn: 'root' too, so injecting
-        // SyncService back into it would form a circular dep). The
-        // runner inspects the current per-backend mode at fire time so a
-        // user mode-flip mid-debounce uses the freshest setting.
-        this.scheduler.register(
-            () => this.queueSync(this.currentAutoDirection()),
-            () => !this.restoreInProgress && this.state.status() !== 'generating'
-        );
+        // The scheduler can't inject SyncService back (circular dep), so it is handed what to run.
+        this.scheduler.register(() => this.runAuto('offer'));
     }
 
     /**
      * Thin wrappers over `SyncBackendResolver` that also notify the
-     * scheduler so it can reset its circuit breaker / cancel a pending
-     * debounce. Kept as wrappers so UI callers continue to go through
-     * SyncService (single public surface for sync ops).
+     * scheduler so it can reset its circuit breaker. Kept as wrappers so UI
+     * callers continue to go through SyncService (single public surface for
+     * sync ops).
      */
     setActiveBackend(id: SyncBackendId): void {
         this.backends.setActiveBackend(id);
@@ -92,14 +77,6 @@ export class SyncService {
     setAutoSyncMode(id: SyncBackendId, mode: AutoSyncMode): void {
         this.backends.setAutoSyncMode(id, mode);
         this.scheduler.onAutoToggle();
-    }
-
-    private currentAutoDirection(): SyncDirection {
-        const id = this.backends.activeBackendId();
-        const mode = this.backends.autoSyncMode()[id];
-        // `off` is filtered upstream by the scheduler's isActive() — if it
-        // reached the runner anyway, treat as the safest default.
-        return mode === 'off' ? 'two-way' : mode;
     }
 
     /**
@@ -117,24 +94,16 @@ export class SyncService {
     }
 
     /**
-     * Boot-time sync, in the direction of the active backend's auto-sync
-     * mode. Runs syncAll with the "initial" flag so newer remote versions
-     * are silently reloaded into the active session.
+     * Boot-time sync: an automatic sync that silently reloads the session when
+     * it downloads a newer version of the active Book.
      */
     async bootSync(): Promise<void> {
         this.dropLegacyBaselines();
-        if (!this.scheduler.isActive()) return;
-        this.isInitialSync = true;
         try {
-            await this.syncAll(this.currentAutoDirection());
-            // syncAll already calls scheduler.notifySyncCompleted on
-            // success, which resets the circuit breaker — no explicit
-            // recordRun(true) needed here.
+            await this.runAuto('reload');
         } catch (e) {
             this.scheduler.recordRun(false);
             console.warn('[SyncService] Boot sync failed', e);
-        } finally {
-            this.isInitialSync = false;
         }
     }
 
@@ -148,19 +117,19 @@ export class SyncService {
     syncAll(direction: SyncDirection = 'two-way'): Promise<SyncReport> {
         const cur = this.inFlight;
         if (cur?.kind === 'sync') return cur.promise as Promise<SyncReport>;
-        return this.runExclusive('sync', () => this.runSync(direction));
+        return this.runExclusive('sync', () => this.runSync(direction, 'offer'));
     }
 
     /**
-     * Scheduler-only entry point: never coalesces with an in-flight
-     * sync. The scheduler's `concatMap` relies on a happen-after
-     * guarantee — if a save fires schedule() during a manual sync,
-     * the auto-sync trigger that follows MUST run a fresh sync to
-     * include that save. Plain `syncAll()` would return the manual
-     * sync's promise and the save would be silently dropped.
+     * An automatic sync: whether it runs, and which way, is settled once the slot is free, on what holds then.
+     * It never joins a running sync, which may have read the Books before the save that triggered this one.
      */
-    queueSync(direction: SyncDirection = 'two-way'): Promise<SyncReport> {
-        return this.runExclusive('sync', () => this.runSync(direction));
+    private runAuto(openBook: OpenBookUpdate): Promise<SyncReport | null> {
+        return this.runExclusive('sync', async () => {
+            if (this.state.status() === 'generating') return null;
+            const direction = this.scheduler.activeDirection();
+            return direction === null ? null : this.runSync(direction, openBook);
+        });
     }
 
     private async runExclusive<T>(
@@ -180,14 +149,14 @@ export class SyncService {
         }
     }
 
-    private async runSync(direction: SyncDirection): Promise<SyncReport> {
+    private async runSync(direction: SyncDirection, openBook: OpenBookUpdate): Promise<SyncReport> {
         const backend = await this.backends.getActiveBackend();
         await backend.authenticate();
 
         const { totals, downloadedBookIds, deletedBookIds } = await this.reconciler.reconcileAll(backend, direction);
 
         await this.collections.load();
-        await this.handleActiveBookAfterSync(downloadedBookIds, deletedBookIds);
+        await this.handleActiveBookAfterSync(downloadedBookIds, deletedBookIds, openBook);
 
         this.scheduler.notifySyncCompleted();
         return totals;
@@ -203,7 +172,8 @@ export class SyncService {
      */
     private async handleActiveBookAfterSync(
         downloadedBookIds: Set<string>,
-        deletedBookIds: Set<string>
+        deletedBookIds: Set<string>,
+        openBook: OpenBookUpdate
     ): Promise<void> {
         const currentId = this.session.currentBookId();
         if (!currentId) return;
@@ -214,7 +184,7 @@ export class SyncService {
         }
 
         if (downloadedBookIds.has(currentId)) {
-            if (this.isInitialSync) {
+            if (openBook === 'reload') {
                 console.log(`[SyncService] Post-sync: silent reload of active book ${currentId}`);
                 await this.session.loadBook(currentId, true);
             } else {
@@ -341,8 +311,8 @@ export class SyncService {
 
     /**
      * Restore live cloud state from a snapshot, then resync local IDB to
-     * match. Quiesces auto-sync for the duration; *other devices* are not
-     * blocked, so the UI must warn the user to pause auto-sync there.
+     * match. Automatic syncs triggered before it ends are dropped; *other devices*
+     * are not blocked, so the UI must warn the user to pause auto-sync there.
      *
      * @param opts.skipPreRestoreSnapshot Skip the pre-restore safety
      * snapshot. Default false; pass true after the user confirmed via UI
@@ -354,8 +324,6 @@ export class SyncService {
         opts: { skipPreRestoreSnapshot?: boolean } = {}
     ): Promise<void> {
         return this.runExclusive('restore', async () => {
-            this.scheduler.cancel();
-            this.restoreInProgress = true;
             try {
                 if (!opts.skipPreRestoreSnapshot) {
                     await this.snapshot.createPreOpSnapshot('preRestore', 'cloud');
@@ -384,7 +352,8 @@ export class SyncService {
                 // redundant sync against just-restored state.
                 this.scheduler.notifySyncCompleted();
             } finally {
-                this.restoreInProgress = false;
+                // Dropped at the end, so that a sync triggered during the restore doesn't follow it.
+                this.scheduler.cancel();
             }
         });
     }

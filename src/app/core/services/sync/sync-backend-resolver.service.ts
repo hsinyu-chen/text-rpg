@@ -14,10 +14,10 @@ const VALID_MODES: ReadonlySet<AutoSyncMode> = new Set(['off', 'two-way', 'pull-
  * id ladder here; `getActiveBackend` is `find + initAsync`.
  *
  * `setActiveBackend` / `setAutoSyncMode` are pure persisters; the
- * AutoSyncScheduler-coupled side effects (debounce cancel / failure-
- * counter reset) live on SyncService thin wrappers that fan out to both
- * here and the scheduler. UI calls go through SyncService for that
- * single public surface; calling here directly skips the scheduler hook.
+ * AutoSyncScheduler's failure-counter reset lives on SyncService thin
+ * wrappers that fan out to both here and the scheduler. UI calls go
+ * through SyncService for that single public surface; calling here
+ * directly skips the scheduler hook.
  */
 @Injectable({ providedIn: 'root' })
 export class SyncBackendResolver {
@@ -26,11 +26,7 @@ export class SyncBackendResolver {
 
     readonly activeBackendId = signal<SyncBackendId>(this.loadBackendId());
     readonly autoSyncMode = signal<Record<SyncBackendId, AutoSyncMode>>(this.loadAutoModes());
-    /**
-     * Derived boolean view of `autoSyncMode`: true iff the mode is one of
-     * the active modes (anything but `'off'`). Retained because most
-     * scheduler / UI gates only need "is auto-sync running at all".
-     */
+    /** Derived boolean view of `autoSyncMode`: true iff the mode is one of the active modes (anything but `'off'`). */
     readonly autoSyncEnabled = computed<Record<SyncBackendId, boolean>>(() => {
         const modes = this.autoSyncMode();
         const out = {} as Record<SyncBackendId, boolean>;

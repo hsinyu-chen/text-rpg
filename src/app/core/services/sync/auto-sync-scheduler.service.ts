@@ -7,7 +7,7 @@ import { catchError, concatMap, debounce, filter, tap } from 'rxjs/operators';
 import { SessionService } from '../session.service';
 import { SyncBackendResolver } from './sync-backend-resolver.service';
 import { I18nService } from '@app/core/i18n';
-import { SyncBackend } from './sync.types';
+import { SyncBackend, SyncDirection } from './sync.types';
 
 const DEBOUNCE_MS = 60_000;
 const VISIBILITY_COOLDOWN_MS = 30_000;
@@ -20,10 +20,8 @@ interface Trigger {
 
 /**
  * Auto-sync scheduling: rxjs-pipelined debounce + visibility-change hook
- * + failure-count circuit breaker. The pipeline is the entire flow;
- * `cancel()` is intentionally a no-op because state changes (autoSync
- * toggled off, backend swapped, restore in progress) are picked up by
- * the `filter()` at emission time.
+ * + failure-count circuit breaker. `activeDirection()` answers from the
+ * provider's settings and readiness; SyncService asks whether a turn is being generated.
  *
  * Lives separate from SyncService so the scheduling concern is testable
  * independent of the sync state machine, and so the visibility listener
@@ -48,14 +46,7 @@ export class AutoSyncScheduler {
      * force a sync when nothing's actually queued.
      */
     private pendingDebounce = false;
-    /**
-     * Set by `cancel()`, cleared on the next trigger. Read by the
-     * pipeline's filter() to drop any debounce-pending emission whose
-     * trigger predates a cancel call. Without this, the rxjs
-     * `debounce(timer)` would still fire after a `restoreSnapshot`
-     * completes and trigger a redundant syncAll against the freshly
-     * restored state.
-     */
+    /** Set by `cancel()`, cleared by the next trigger: a run triggered before the cancel is dropped when its turn comes first. */
     private cancelled = false;
     /**
      * The currently-visible auth-lapse snackbar, if any. MatSnackBar
@@ -69,13 +60,6 @@ export class AutoSyncScheduler {
 
     /** Set by `register` so this service doesn't have to inject SyncService (circular). */
     private runner: (() => Promise<unknown>) | null = null;
-    /**
-     * Returns false to skip a scheduled run — owned by SyncService since
-     * it knows about `restoreInProgress` and the game-engine generating
-     * status. Without it, an auto-sync could race a destructive op and
-     * leak mid-restore garbage cross-device.
-     */
-    private precondition: () => boolean = () => true;
 
     constructor() {
         this.installListeners();
@@ -83,40 +67,26 @@ export class AutoSyncScheduler {
         this.installPipeline();
     }
 
-    /**
-     * Wire SyncService's `syncAll` runner + `restoreInProgress` /
-     * `generating` precondition. Called once at SyncService construction.
-     * Until then the pipeline filter() will drop emissions on the
-     * `!this.runner` check.
-     */
-    register(runner: () => Promise<unknown>, precondition: () => boolean): void {
+    /** Hands over what a trigger runs; SyncService calls it once at construction, and a trigger before that is dropped. */
+    register(runner: () => Promise<unknown>): void {
         if (this.runner) {
             // Idempotent — second call would be a wiring mistake. In
             // practice only SyncService calls this, exactly once.
             return;
         }
         this.runner = runner;
-        this.precondition = precondition;
     }
 
     /**
-     * True iff the active backend supports background sync, is ready,
-     * is authenticated, and SyncService's precondition allows it. Used
-     * by both UI ("is auto-sync currently effective?") and the pipeline
-     * filter.
-     *
-     * `isAuthenticated()` matters for backends whose auth lapses outside
-     * a user gesture (File: FSA transient grant; future: GDrive OAuth
-     * with expired token). Without this check the scheduler would burn
-     * the circuit breaker hitting an unauthenticated backend on every
-     * save.
+     * The direction an automatic sync of the chosen source goes if it starts now, or `null` when none may run.
+     * A source whose access lapsed gives `null` too, so a save does not count a failure against it.
      */
-    isActive(): boolean {
-        if (!this.precondition()) return false;
+    activeDirection(): SyncDirection | null {
+        if (this.cancelled) return null;
         const id = this.backends.activeBackendId();
-        if (!this.backends.autoSyncEnabled()[id]) return false;
+        const mode = this.backends.autoSyncMode()[id];
         const b = this.backends.get(id);
-        return !!b?.supportsBackgroundSync && b.isReady() && b.isAuthenticated();
+        return mode !== 'off' && b?.supportsBackgroundSync && b.isReady() && b.isAuthenticated() ? mode : null;
     }
 
     schedule(immediate = false): void {
@@ -132,19 +102,9 @@ export class AutoSyncScheduler {
         this.trigger$.next({ force: true });
     }
 
-    /**
-     * Cancel any pending debounced emission. Called by SyncService.
-     * restoreSnapshot before its destructive op so the 60s timer that
-     * was set by a save BEFORE the restore doesn't fire AFTER the
-     * restore completes (`restoreInProgress` flips back to false in
-     * the finally block; without this flag the late emission would
-     * pass the filter and run a redundant syncAll against the freshly
-     * restored state).
-     *
-     * The next `trigger$.next()` clears the flag — cancellation is
-     * one-shot, doesn't suppress future schedules.
-     */
+    /** Drops the runs triggered so far that have not started, unless a new trigger comes before their turn. */
     cancel(): void {
+        this.pendingDebounce = false;
         this.cancelled = true;
     }
 
@@ -166,17 +126,9 @@ export class AutoSyncScheduler {
     /** SyncService.setActiveBackend wrapper hook: backend choice changed. */
     onBackendChanged(): void {
         this.failureCount = 0;
-        // No timer to clear — the pipeline's filter() drops in-debounce
-        // emissions when the new backend doesn't satisfy isActive().
     }
 
-    /**
-     * SyncService.setAutoSyncMode wrapper hook: user changed the mode.
-     * The new mode is irrelevant here — the pipeline's filter() drops
-     * in-flight emissions when the resolver mode flipped to `'off'`. We
-     * only need to reset the breaker either way so the next user-driven
-     * re-enable / mode change starts clean.
-     */
+    /** SyncService.setAutoSyncMode wrapper hook: the user changed the mode, so earlier failures no longer count. */
     onAutoToggle(): void {
         this.failureCount = 0;
     }
@@ -227,7 +179,7 @@ export class AutoSyncScheduler {
                 // dropped.
                 debounce((t: Trigger) => t.force ? of(0) : timer(DEBOUNCE_MS)),
                 tap(() => { this.pendingDebounce = false; }),
-                filter(() => !this.cancelled && this.runner !== null && this.isActive()),
+                filter(() => this.runner !== null),
                 concatMap(() => {
                     // Defensive: an async runner converts throws to
                     // rejected promises, but `this.runner!()` itself
@@ -236,10 +188,8 @@ export class AutoSyncScheduler {
                     // outer subscription from terminating permanently.
                     try {
                         return from(this.runner!()).pipe(
-                            // No tap-success: the runner is syncAll which
-                            // already calls notifySyncCompleted on success
-                            // (which resets failureCount). Recording again
-                            // here would be redundant.
+                            // No tap-success: a run that syncs calls
+                            // notifySyncCompleted itself.
                             tap({
                                 error: e => {
                                     console.warn(
@@ -288,19 +238,8 @@ export class AutoSyncScheduler {
             if (ts > 0) this.schedule();
         });
 
-        // Reset the circuit breaker when ANY backend's config changes —
-        // the previous failures were against the OLD config (creds /
-        // OAuth tokens / FSA handle), so they shouldn't keep auto-sync
-        // disabled for the new one. Routed through SyncBackend.
-        // configFingerprint() so the scheduler doesn't have to know
-        // backend-specific config services.
-        //
-        // Same effect also auto-disables the auto-sync flag when an
-        // already-enabled backend loses authentication — e.g. an FSA
-        // transient grant expires after a reload. Otherwise the toggle
-        // would stay on while the pipeline's isActive() silently drops
-        // every emission, and the user wouldn't know background sync
-        // had stopped.
+        // Failures against an earlier config (creds / OAuth tokens / FSA handle) don't count against a new one.
+        // An active source whose access lapsed prompts for it, since its automatic runs are skipped silently.
         const lastFingerprints = new Map<string, string>();
         effect(() => {
             for (const b of this.backends.list()) {

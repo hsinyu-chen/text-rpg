@@ -13,21 +13,25 @@ import { SnapshotService } from './snapshot.service';
 import { SyncBackendResolver } from './sync-backend-resolver.service';
 import { SyncReconciler } from './sync-reconciler.service';
 import { SyncService } from './sync.service';
-import { AutoSyncMode } from './sync.types';
+import type { SyncDirection } from './sync.types';
+
+function reconciled(downloaded: string[]) {
+    return { totals: {}, downloadedBookIds: new Set(downloaded), deletedBookIds: new Set() };
+}
 
 describe('SyncService and the current Book', () => {
     const session = { currentBookId: signal<string | null>('b1'), loadBook: vi.fn(async () => undefined), unloadCurrentSession: vi.fn() };
     const books = { get: vi.fn(async () => ({ lastActiveAt: 7 })), list: vi.fn(async () => []) };
     const reconciler = { reconcileAll: vi.fn(), forcePullAll: vi.fn() };
     const backend = { authenticate: vi.fn(async () => undefined) };
-    const s3Mode = signal<AutoSyncMode>('two-way');
+    const activeDirection = vi.fn<() => SyncDirection | null>();
     let sync: SyncService;
 
     beforeEach(() => {
         vi.clearAllMocks();
         session.currentBookId.set('b1');
-        s3Mode.set('two-way');
-        reconciler.reconcileAll.mockResolvedValue({ totals: {}, downloadedBookIds: new Set(['b1']), deletedBookIds: new Set() });
+        activeDirection.mockReturnValue('two-way');
+        reconciler.reconcileAll.mockResolvedValue(reconciled(['b1']));
         TestBed.configureTestingModule({
             providers: [
                 { provide: SessionService, useValue: session },
@@ -39,11 +43,11 @@ describe('SyncService and the current Book', () => {
                 { provide: SnapshotService, useValue: { registerBackendResolver: vi.fn(), runRetentionInBackground: vi.fn() } },
                 {
                     provide: SyncBackendResolver,
-                    useValue: { getActiveBackend: vi.fn(async () => backend), activeBackendId: () => 's3', autoSyncMode: () => ({ s3: s3Mode() }) },
+                    useValue: { getActiveBackend: vi.fn(async () => backend) },
                 },
                 {
                     provide: AutoSyncScheduler,
-                    useValue: { register: vi.fn(), isActive: () => s3Mode() !== 'off', notifySyncCompleted: vi.fn(), recordRun: vi.fn() },
+                    useValue: { register: vi.fn(), activeDirection, notifySyncCompleted: vi.fn(), recordRun: vi.fn() },
                 },
                 { provide: KVStore, useValue: new InMemoryKVStore() },
             ],
@@ -60,16 +64,16 @@ describe('SyncService and the current Book', () => {
         expect(sync.remoteUpdateAvailable()).toBeNull();
     });
 
-    it.each<AutoSyncMode>(['two-way', 'pull-only', 'push-only'])('runs the boot sync in the auto-sync mode %s', async mode => {
-        s3Mode.set(mode);
+    it.each<SyncDirection>(['two-way', 'pull-only', 'push-only'])('runs the boot sync in the automatic direction %s', async direction => {
+        activeDirection.mockReturnValue(direction);
 
         await sync.bootSync();
 
-        expect(reconciler.reconcileAll).toHaveBeenCalledExactlyOnceWith(backend, mode);
+        expect(reconciler.reconcileAll).toHaveBeenCalledExactlyOnceWith(backend, direction);
     });
 
-    it('runs no boot sync while auto-sync is off', async () => {
-        s3Mode.set('off');
+    it('runs no boot sync while no automatic sync may run', async () => {
+        activeDirection.mockReturnValue(null);
 
         await sync.bootSync();
 
@@ -81,6 +85,30 @@ describe('SyncService and the current Book', () => {
 
         expect(session.loadBook).not.toHaveBeenCalled();
         expect(sync.remoteUpdateAvailable()).toEqual({ bookId: 'b1', remoteModifiedAt: 7 });
+    });
+
+    it.each<[string, SyncDirection | null]>([
+        ['runs after it', 'two-way'],
+        ['may not run', null],
+    ])('only offers a current Book a manual sync downloaded while the boot sync waits behind it and %s', async (_case, direction) => {
+        activeDirection.mockReturnValue(direction);
+        reconciler.reconcileAll.mockResolvedValue(reconciled([])).mockResolvedValueOnce(reconciled(['b1']));
+
+        await Promise.all([sync.syncAll(), sync.bootSync()]);
+
+        expect(reconciler.reconcileAll).toHaveBeenCalledTimes(direction === null ? 1 : 2);
+        expect(session.loadBook).not.toHaveBeenCalled();
+        expect(sync.remoteUpdateAvailable()).toEqual({ bookId: 'b1', remoteModifiedAt: 7 });
+    });
+
+    it('reloads a current Book the boot sync downloaded after waiting behind a manual sync', async () => {
+        vi.spyOn(console, 'log').mockImplementation(() => undefined);
+        reconciler.reconcileAll.mockResolvedValueOnce(reconciled([]));
+
+        await Promise.all([sync.syncAll(), sync.bootSync()]);
+
+        expect(session.loadBook).toHaveBeenCalledExactlyOnceWith('b1', true);
+        expect(sync.remoteUpdateAvailable()).toBeNull();
     });
 
     it('rejects a failed sync only to its caller and frees the lock for the next one', async () => {

@@ -36,14 +36,14 @@ export class SnapshotPreOpError extends Error {
 /**
  * Snapshot CRUD + retention. Lives separately from SyncService because
  * snapshot lifecycle is independent of the per-resource sync state machine
- * (mutex, restore-in-progress, debounce). Backend resolution is wired via
- * a callback registered by SyncService at construction time so this service
- * stays out of the SyncService DI graph.
+ * (mutex, debounce). Backend resolution is wired via a callback registered
+ * by SyncService at construction time so this service stays out of the
+ * SyncService DI graph.
  *
  * The `restoreSnapshot` orchestrator stays on SyncService — it spans the
- * snapshot subsystem AND the sync state machine (scheduler.cancel,
- * restoreInProgress, post-restore force-pull), so splitting it here would
- * just push the entanglement back via callbacks.
+ * snapshot subsystem AND the sync state machine (the exclusive
+ * slot, scheduler.cancel, post-restore force-pull), so splitting it here
+ * would just push the entanglement back via callbacks.
  */
 @Injectable({ providedIn: 'root' })
 export class SnapshotService {
