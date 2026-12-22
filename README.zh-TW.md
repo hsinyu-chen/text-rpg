@@ -71,7 +71,7 @@ TextRPG 是一個**本地優先 (Local-First)**、**自帶金鑰 (Bring Your Own
    *   **更新世界**: 存檔完成後跳的 **Auto-Update** 視窗會逐條列出 KB 更新建議。兩種套法:**套用到本幕**(寫進目前這本書、在聊天留一條存檔痕跡、並鎖住新回合直到你開下一幕),或 **套用並開新幕**(預設;保留本幕不動、可重玩,直接開下一幕套用更新並開場)。
 
 2. **備份（重要）**
-   *   **雲端同步**: 在 **Session** (冒險之書列表) 點擊 **"Sync All"**，將所有 Book 與 Collection 與目前選定的 Sync Provider 雙向同步。在 **Settings → Sync Provider** 切換 Provider:
+   *   **雲端同步**: 在 **Session** (冒險之書列表) 點擊 **"Sync All"**，將所有 Book 與 Collection 與目前選定的 Sync Provider 雙向同步。同一本 Book 在兩台裝置上都玩過時，兩個版本都會留下，其中一個另存為衝突副本。在 **Settings → Sync Provider** 切換 Provider:
        *   **S3-compatible** *（強烈建議）* — 貼上 endpoint / bucket / access key / secret key 即可。已用 SeaweedFS 實測；任何相容 SigV4 + path-style URL 的 S3 服務（MinIO、R2、AWS）理論上都能用。自架的話一個 `docker-compose up` 就跑起來，日常使用速度也比 Drive 快。
        *   S3 表單提供 Import / Export 按鈕，可將設定以 JSON 來回複製，跨裝置部署不必重打欄位。
        *   bucket 的 CORS 規則由 App 自己寫：沒有任何規則允許 App 目前的來源（origin）時補一條；原有的規則保留，只替沒有露出 `x-amz-meta-last-active` 的規則補上這個同步要讀的 header。**其他允許的來源（選填）** — 一行一個 `scheme://host[:port]` — 會把這些來源也加進去。瀏覽器或桌面版所在的來源不在 bucket 的規則裡時，那台完全連不上 bucket（連改規則都不行），所以要在已經能同步的那台裝置把它加到這一欄；被擋下的那台，S3 的錯誤訊息會這樣提示並寫出要加的來源（桌面版依 Tauri 的預設，Windows 是 `http://tauri.localhost`、macOS / Linux 是 `tauri://localhost` — 未實測）。這一欄跟著 JSON Import / Export 走，除此之外只存在這台裝置。
@@ -170,7 +170,10 @@ TextRPG 是一個**本地優先 (Local-First)**、**自帶金鑰 (Bring Your Own
 ### 4. 本地優先儲存 + 雲端同步 (Local-first Storage with Cloud Sync)
 Books、Collections、Settings 都存在每台裝置的 IndexedDB 中；雲端 backend 負責跨裝置同步，但本地 store 才是權威來源 — 離線時仍可正常使用。
 *   **Source of Truth**: IndexedDB。讀取走本地、寫入先寫本地再透過 sync 層擴散。
-*   **同步策略**: 以裝置時鐘的 `lastActiveAt` (books) / `updatedAt` (collections) 做 newer-wins，時間戳記在雲端物件的 metadata。跨裝置刪除靠 per-id tombstones（帶自己的 `deletedAt`）傳遞，長時間離線的裝置回來後仍能收到刪除訊息。
+*   **同步策略**: 每台裝置為每個 backend 的每本 Book 記一份基準：上次兩邊一致時，這本 Book 在這台與雲端的 `lastActiveAt`。從那之後變過的一邊蓋過沒變的一邊，不看哪台的時鐘比較快。兩邊都變過，或沒有基準時（升級後第一次同步、新裝置），改看內容：一邊有另一邊的每一則訊息與每一個 KB 檔，就由它取代另一邊。誰也沒有包含誰時，兩個版本都留：原本那本換成雲端的版本（其他裝置也是用這個 id 認得它），這台的版本另存成「X(衝突副本)」，雙向同步會上傳副本，只拉時副本留在這台；正開著那本時，會直接在副本上繼續。只推時這種 Book 兩邊都不動，只提醒一次，等你做一次雙向同步。Collections 以 `updatedAt` 做 newer-wins。時間戳記在雲端物件的 metadata。
+*   **被取代的版本**: 同步用來取代的版本若少了原版本的一部分（例如別台重新產生過回答），被取代的版本會留在這台；別台刪除一本 Book 時，這台被刪掉的那一版也會留下。位置在 *進階同步工具 → 被同步取代的版本*：每本 Book 最新 3 份，保留 14 天。
+*   **刪除**: 跨裝置刪除靠 per-id tombstones（帶自己的 `deletedAt`）傳遞，長時間離線的裝置回來後仍能收到刪除訊息；那台從上次與雲端一致之後做的變更會另存成衝突副本。
+*   **新舊版本混用**: 沒有基準的舊版只比時間，仍可能蓋掉雲端或它自己那台上別的版本，請把每台裝置都更新。
 *   **快照與還原 (Snapshots & Restore)**: `Force Push` / `Force Pull` 在覆蓋前會自動建一份時間點快照（push 拍雲端，pull 拍本機）。使用者也可手動建快照，restore 前會自動建一份 `preRestore` 救援點。所有快照在 *Advanced Sync Tools* dialog 中列表，可 restore / delete / 編輯 note；auto-trigger 的快照有保留上限，手動快照永久保留。
 *   **File System Access**: 透過瀏覽器 File System Access API 提供可選的磁碟匯入 / 匯出 — 用於與 VS Code / Obsidian 等外部工具互通，不是主儲存層。
 
@@ -179,8 +182,8 @@ Books、Collections、Settings 都存在每台裝置的 IndexedDB 中；雲端 b
 | 特性模組 | 技術實作細節 |
 | :--- | :--- |
 | **冒險之書 & Collection** | Books 透過 **Collection** 分組管理。`New Game` 會以 `${玩家名} · ${場景名}` 規則自動建立 Collection;`Create Next` 與 `Create Scene` 繼承來源書的 Collection。Books 可透過 dialog 在 Collection 之間搬移,active book 所在的 Collection 會 highlight。保留一個 `root` Collection 收容未分類或舊版資料(在 Collection 概念引入前已存在的書會自動遷移到此)。 |
-| **同步後端 (Sync Backends)** | 可插拔 Provider 註冊機制 — Books、Collections、Settings 全部走同一個 `SyncBackend` 介面。內建三個 Backend:**Google Drive**(App Data folder)、**S3-compatible**(`@aws-sdk/client-s3`,lazy-loaded,使用 Drive 時 SDK 不進 initial bundle),以及 **Local Folder**(File System Access API,僅 Chromium 系 — `isAvailable` capability gate 在沒有 `showDirectoryPicker` 的瀏覽器上自動把 radio 灰反白)。雙向同步以 `lastActiveAt` / `updatedAt` 做 newer-wins,搭配跨裝置 tombstones 傳遞刪除。 |
-| **快照與還原 (Snapshots & Restore)** | `Force Push` / `Force Pull` / Restore 在執行前會自動建立時間點備份(push 拍雲端、pull 拍本機、preRestore 拍雲端),使用者也可手動建快照。*Advanced Sync Tools* dialog 列出所有快照並提供 restore / delete / 編輯 note 等操作;auto-trigger 的快照會自動 retention,手動快照永久保留。Restore 期間本機會 quiesce auto-sync,並提示使用者其他裝置先暫停同步。對話框的「被同步取代的版本」分頁列出同步取代 Book 時留在這台裝置上的版本(不上傳,每本留最新的 3 份、最久 14 天),每一份都可以另存成新書或刪除。 |
+| **同步後端 (Sync Backends)** | 可插拔 Provider 註冊機制 — Books、Collections、Settings 全部走同一個 `SyncBackend` 介面。內建三個 Backend:**Google Drive**(App Data folder)、**S3-compatible**(`@aws-sdk/client-s3`,lazy-loaded,使用 Drive 時 SDK 不進 initial bundle),以及 **Local Folder**(File System Access API,僅 Chromium 系 — `isAvailable` capability gate 在沒有 `showDirectoryPicker` 的瀏覽器上自動把 radio 灰反白)。雙向同步依這台的基準判斷每本 Book,兩邊都改過的 Book 兩個版本都留;Collections 以 `updatedAt` 做 newer-wins,並以跨裝置 tombstones 傳遞刪除。 |
+| **快照與還原 (Snapshots & Restore)** | `Force Push` / `Force Pull` / Restore 在執行前會自動建立時間點備份(push 拍雲端、pull 拍本機、preRestore 拍雲端),使用者也可手動建快照。*Advanced Sync Tools* dialog 列出所有快照並提供 restore / delete / 編輯 note 等操作;auto-trigger 的快照會自動 retention,手動快照永久保留。Restore 期間本機會 quiesce auto-sync,並提示使用者其他裝置先暫停同步。對話框的「被同步取代的版本」分頁列出同步取代或刪除 Book 時留在這台裝置上的版本(不上傳,每本留最新的 3 份、最久 14 天),每一份都可以另存成新書或刪除。 |
 | **狀態追蹤** | 利用 Gemini 的 JSON Mode 輸出結構化資料，自動解析並更新前端狀態 (Signals)。 |
 | **World Log** | 新增 `world_log` 追蹤欄位，專門記錄世界事件、勢力動向與科技魔法發展，實現自動化的世界觀演進。 |
 | **Currency** | 內建即時匯率轉換 (TWD, USD, JPY, KRW...)，可自訂顯示幣別，精確掌控 Token 消耗成本。 |

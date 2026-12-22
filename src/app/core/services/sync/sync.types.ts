@@ -14,12 +14,13 @@ export type AutoSyncMode = 'off' | 'two-way' | 'pull-only' | 'push-only';
  * Reconciler direction. `two-way` matches legacy behaviour; the one-way
  * modes are asymmetric on purpose (see plan):
  *   - `pull-only`: cloud is source of truth for existence. Local deletes
- *     don't propagate; the pending tombstone queue is dropped on each run.
- *     Local-only entries are NOT uploaded (cloud may have just deleted them
- *     from another device).
+ *     don't propagate; the pending tombstone queue is kept for a later run
+ *     that writes the cloud. Local-only entries are NOT uploaded (cloud may
+ *     have just deleted them from another device).
  *   - `push-only`: local is source of truth for what we own. Cloud
  *     tombstones are ignored. Remote-only entries are NOT deleted from
- *     cloud (they may belong to another device).
+ *     cloud (they may belong to another device), and a Book changed on both
+ *     sides is left as it is on both.
  */
 export type SyncDirection = 'two-way' | 'pull-only' | 'push-only';
 
@@ -30,11 +31,28 @@ export interface SyncError {
     message: string;
 }
 
+/** The copy a sync kept this device's version of a Book in. */
+export interface ConflictCopy {
+    readonly id: string;
+    readonly name: string;
+}
+
+/** A Book whose version on this device neither replaced the cloud's nor gave way to it, and what became of it. */
+export type SyncConflict = { readonly bookId: string; readonly name: string } & (
+    /** The Book holds the cloud's version now, the copy this device's. */
+    | { readonly outcome: 'kept'; readonly copy: ConflictCopy }
+    /** The Book was deleted elsewhere; the copy holds what this device had not uploaded. */
+    | { readonly outcome: 'deleted'; readonly copy: ConflictCopy }
+    /** A push-only sync left both sides as they were. */
+    | { readonly outcome: 'left' }
+);
+
 export interface SyncReport {
     uploaded: number;
     downloaded: number;
     deleted: number;
     errors: SyncError[];
+    conflicts: SyncConflict[];
 }
 
 export interface ForcePushReport { uploaded: number; deletedRemote: number; errors: SyncError[]; }
@@ -47,7 +65,8 @@ export interface Tombstone {
      * device that performed the delete). Compared against `local.lastActiveAt`
      * on every sync to decide whether the local entity should be deleted
      * (tombstone newer) or whether it represents a post-delete edit on
-     * another device that should propagate as upload (local newer).
+     * another device that should propagate as upload (local newer). A Book
+     * it deletes that holds changes not uploaded goes on as a copy.
      */
     deletedAt: number;
 }
@@ -182,7 +201,7 @@ export interface SyncBackend {
      * Restores live state to match the snapshot's manifest:
      *   - books / collections in manifest are written to live with body
      *     `lastActiveAt` and metadata `last-active` both stamped to
-     *     `Date.now()` (defeats newer-wins on other devices and self-heal).
+     *     `Date.now()` (a new version to every other device, and nothing to self-heal).
      *   - tombstones in manifest are written with `deletedAt = Date.now()`.
      *   - Live entries not in the manifest are deleted (write-then-diff order).
      *

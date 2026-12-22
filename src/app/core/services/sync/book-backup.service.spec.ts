@@ -89,7 +89,7 @@ describe('BookBackupService', () => {
             for (const age of [30, 20, 10]) seed('b1', NOW - age);
             seed('b2', NOW - 40);
 
-            await service.keep(book(), 'local');
+            await service.keep(book({ lastActiveAt: 3 }), 'local');
 
             expect(keys()).toEqual([`b1|${NOW - 10}`, `b1|${NOW - 20}`, `b1|${NOW}`, `b2|${NOW - 40}`].sort());
         });
@@ -103,6 +103,18 @@ describe('BookBackupService', () => {
             expect(keys()).toEqual([`b1|${NOW}`]);
             expect(error).toHaveBeenCalledOnce();
         });
+    });
+
+    it('keeps a version kept already as of now, in the one place, whichever side it came from', async () => {
+        seed('b1', NOW - 20, { lastActiveAt: 7 }, 'remote');
+        seed('b2', NOW - 10, { lastActiveAt: 8 });
+
+        for (let i = 0; i < 2; i++) await service.keep(book({ lastActiveAt: 7 }), 'local');
+        expect(keys()).toEqual([`b1|${NOW}`, `b2|${NOW - 10}`]);
+
+        vi.mocked(Date.now).mockReturnValue(NOW + 1);
+        await service.keep(book({ lastActiveAt: 8 }), 'local');
+        expect(keys()).toEqual([`b1|${NOW}`, `b1|${NOW + 1}`, `b2|${NOW - 10}`]);
     });
 
     describe('prune', () => {

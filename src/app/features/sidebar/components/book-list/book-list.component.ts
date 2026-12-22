@@ -5,6 +5,7 @@ import { MatMenuModule } from '@angular/material/menu';
 import { MatDialog } from '@angular/material/dialog';
 import { CORE_MAT } from '@app/shared/material/material-groups';
 import { SyncDirection } from '@app/core/services/sync/sync.types';
+import { syncConflictText } from '@app/core/services/sync/sync-conflict-text';
 import { SessionService } from '@app/core/services/session.service';
 import { BookRepository } from '@app/core/services/storage/book.repository';
 import { GameEngineService } from '@app/core/services/game-engine.service';
@@ -488,23 +489,25 @@ export class BookListComponent {
                 downloaded: report.downloaded,
                 deleted: report.deleted,
             });
+            const conflicts = syncConflictText(report.conflicts, this.session.currentBookId(), (key, params) => this.i18n.translate(key, params));
+            const withConflicts = (result: string) => (conflicts ? `${conflicts} ${result}` : result);
             if (report.errors.length > 0) {
                 console.error('[BookList] Sync finished with errors:', report.errors);
                 const sample = report.errors[0];
                 this.snackBar.open(
-                    this.t('syncErrorSample', {
+                    withConflicts(this.t('syncErrorSample', {
                         count: report.errors.length,
                         op: sample.op,
                         resource: sample.resource,
                         id: sample.id.slice(0, 8),
                         message: sample.message,
                         summary,
-                    }),
+                    })),
                     this.i18n.translate('ui.CLOSE'),
                     { panelClass: ['snackbar-error'] }
                 );
             } else {
-                this.snackBar.open(this.t('syncCompleteSummary', { summary }), this.i18n.translate('ui.CLOSE'), { duration: 3000 });
+                this.snackBar.open(withConflicts(this.t('syncCompleteSummary', { summary })), this.i18n.translate('ui.CLOSE'), { duration: conflicts ? 0 : 3000 });
             }
         } catch (e) {
             console.error('[BookList] Sync failed', e);

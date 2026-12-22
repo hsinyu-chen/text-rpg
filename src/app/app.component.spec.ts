@@ -21,6 +21,7 @@ import { MigrationService } from './core/services/migration.service';
 import { SessionService } from './core/services/session.service';
 import { SyncProviderInitService } from './core/services/sync/sync-provider-init.service';
 import { SyncService } from './core/services/sync/sync.service';
+import type { SyncConflict } from './core/services/sync/sync.types';
 import { WakeLockService } from './core/services/wake-lock.service';
 import { WINDOW } from './core/tokens/window.token';
 import { EmbeddedAgentSlotService } from './shared/components/agent-console/embedded-agent-slot.service';
@@ -65,7 +66,7 @@ async function create(opts: {
         currentBookId: signal<string | null>(opts.currentBookId === undefined ? 'b1' : opts.currentBookId),
     };
     const engine = { init: vi.fn(async () => undefined), startSession: step('startSession') };
-    const sync = { bootSync: step('bootSync'), remoteUpdateAvailable: signal<{ bookId: string; remoteModifiedAt: number } | null>(null) };
+    const sync = { bootSync: step('bootSync'), remoteUpdateAvailable: signal<{ bookId: string; remoteModifiedAt: number } | null>(null), autoSyncConflicts: signal<readonly SyncConflict[]>([]) };
     const status = signal(opts.status ?? 'idle');
     const state = { status, messages: signal<ChatMessage[]>(opts.messages ?? []) };
     const snackBar = { open: vi.fn() };
@@ -82,7 +83,7 @@ async function create(opts: {
             { provide: LoadingService, useValue: { show: vi.fn(), hide: vi.fn() } },
             { provide: MatDialog, useValue: {} },
             { provide: MatSnackBar, useValue: snackBar },
-            { provide: I18nService, useValue: { translate: (k: string) => k } },
+            { provide: I18nService, useValue: { translate: (k: string, p?: Record<string, unknown>) => (p ? [k, ...Object.values(p)].join('|') : k) } },
             { provide: LLMProviderInitService, useValue: { initialize: vi.fn(async () => undefined) } },
             { provide: SyncProviderInitService, useValue: { initialize: vi.fn() } },
             { provide: SyncService, useValue: sync },
@@ -237,5 +238,38 @@ describe('AppComponent newer cloud version', () => {
         action.next();
         await flush();
         expect(shell.session.loadBook).toHaveBeenCalledExactlyOnceWith('b2', true);
+    });
+});
+
+describe('AppComponent conflicts of an automatic sync', () => {
+    const kept: SyncConflict = { bookId: 'b1', name: 'Act 1', outcome: 'kept', copy: { id: 'c1', name: 'Act 1 (copy)' } };
+    const notice = ['sync.conflicts.keptOne|Act 1|Act 1 (copy)', 'ui.CLOSE', { duration: 0 }];
+
+    it('are told of in a notice that stays until closed', async () => {
+        const shell = await create();
+        await flush();
+
+        shell.sync.autoSyncConflicts.set([kept]);
+        TestBed.tick();
+        await flush();
+
+        expect(shell.snackBar.open).toHaveBeenCalledExactlyOnceWith(...notice);
+    });
+
+    it('wait for the prompt of a newer version of the open Book to close, which opening the notice would dismiss', async () => {
+        const shell = await create();
+        const dismissed = new Subject<void>();
+        shell.snackBar.open.mockReturnValue({ onAction: () => NEVER, afterDismissed: () => dismissed, dismiss: vi.fn() });
+        await flush();
+
+        shell.sync.remoteUpdateAvailable.set({ bookId: 'b1', remoteModifiedAt: 5 });
+        shell.sync.autoSyncConflicts.set([kept]);
+        TestBed.tick();
+        await flush();
+        expect(shell.snackBar.open.mock.calls.map(([text]) => text)).toEqual(['app.cloudNewerVersion']);
+
+        dismissed.next();
+        await flush();
+        expect(shell.snackBar.open).toHaveBeenLastCalledWith(...notice);
     });
 });

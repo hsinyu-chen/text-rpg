@@ -5,13 +5,15 @@ import { CollectionService } from '../collection.service';
 import { GameStateService } from '../game-state.service';
 import {
     AutoSyncMode, SyncBackendId, SyncDirection,
-    SyncReport, ForcePushReport, ForcePullReport
+    SyncConflict, SyncReport, ForcePushReport, ForcePullReport
 } from './sync.types';
 import { PromptCloudSyncService } from './prompt-cloud-sync.service';
 import { SnapshotService } from './snapshot.service';
 import { SyncBackendResolver } from './sync-backend-resolver.service';
 import { AutoSyncScheduler } from './auto-sync-scheduler.service';
 import { SyncReconciler } from './sync-reconciler.service';
+import { SyncBaselineStore } from './sync-baseline.store';
+import { SyncConflictResolver } from './sync-conflict-resolver.service';
 import { BookBackupService } from './book-backup.service';
 import { KVStore } from '../kv/kv-store';
 
@@ -32,9 +34,10 @@ interface ExclusiveRun {
  * Sync orchestration façade. Owns the public API surface (syncAll,
  * forcePush, forcePull, restoreSnapshot, settings/prompts blobs), the
  * `inFlight` mutex, and the post-reconcile session reload. Reconciliation
- * itself lives in `SyncReconciler`; auto-sync scheduling in
- * `AutoSyncScheduler`; backend resolution in `SyncBackendResolver`;
- * snapshot CRUD in `SnapshotService`.
+ * itself lives in `SyncReconciler` and settling the conflicts it finds in
+ * `SyncConflictResolver`, both against the backend's `SyncBaselineStore`
+ * baselines; auto-sync scheduling in `AutoSyncScheduler`; backend resolution
+ * in `SyncBackendResolver`; snapshot CRUD in `SnapshotService`.
  */
 @Injectable({ providedIn: 'root' })
 export class SyncService {
@@ -47,6 +50,8 @@ export class SyncService {
     private readonly backends = inject(SyncBackendResolver);
     private readonly scheduler = inject(AutoSyncScheduler);
     private readonly reconciler = inject(SyncReconciler);
+    private readonly conflicts = inject(SyncConflictResolver);
+    private readonly baselines = inject(SyncBaselineStore);
     private readonly kv = inject(KVStore);
     private readonly bookBackups = inject(BookBackupService);
 
@@ -56,6 +61,12 @@ export class SyncService {
      * the user might be mid-typing.
      */
     remoteUpdateAvailable = signal<RemoteUpdateAvailable | null>(null);
+
+    /** The conflicts of the last automatic sync that had any; a manual sync's caller tells of those in its report. */
+    readonly autoSyncConflicts = signal<readonly SyncConflict[]>([]);
+
+    /** The Books a report has named as left in conflict since the app started: a push-only sync meets them again each time. */
+    private readonly toldLeft = new Set<string>();
 
     private inFlight: { readonly run: ExclusiveRun; readonly promise: Promise<unknown> } | null = null;
 
@@ -88,9 +99,9 @@ export class SyncService {
 
     /**
      * One-shot cleanup of the legacy baseline keys (sync_at_*, sync_lb_*,
-     * sync_rb_*) that the time-baseline iteration of this code wrote. The
-     * newer-wins design doesn't need any of them; leaving them in place is
-     * harmless but they'd accumulate forever.
+     * sync_rb_*) that the time-baseline iteration of this code wrote. Nothing
+     * reads them; leaving them in place is harmless but they'd accumulate
+     * forever.
      */
     private dropLegacyBaselines(): void {
         const drop = this.kv.keys().filter(k =>
@@ -115,7 +126,8 @@ export class SyncService {
     }
 
     /**
-     * Reconciles collections, then books, newer-wins, in the given direction ({@link SyncDirection}).
+     * Reconciles collections, newer-wins, then books, against this device's baselines, in the given direction
+     * ({@link SyncDirection}), and settles the conflicts; the report names each Book left in conflict once per app start.
      * Joins a running sync of the chosen source in the same direction and shares its report; queues behind anything else.
      */
     syncAll(direction: SyncDirection = 'two-way'): Promise<SyncReport> {
@@ -134,7 +146,10 @@ export class SyncService {
         return this.runExclusive(async run => {
             if (this.state.status() === 'generating') return null;
             const direction = this.scheduler.activeDirection();
-            return direction === null ? null : this.runSync(direction, openBook, run);
+            if (direction === null) return null;
+            const report = await this.runSync(direction, openBook, run);
+            if (report.conflicts.length > 0) this.autoSyncConflicts.set(report.conflicts);
+            return report;
         });
     }
 
@@ -158,7 +173,11 @@ export class SyncService {
         const backend = await this.backends.getActiveBackend();
         await backend.authenticate();
 
-        const { totals, downloadedBookIds, deletedBookIds } = await this.reconciler.reconcileAll(backend, direction);
+        const baseline = this.baselines.open(backend.id);
+        const { totals, downloadedBookIds, deletedBookIds, conflicts } = await this.reconciler.reconcileAll(backend, direction, baseline);
+        await this.conflicts.resolve(backend, direction, conflicts, baseline, totals);
+        totals.conflicts = totals.conflicts.filter(c => c.outcome !== 'left' || !this.toldLeft.has(c.bookId));
+        for (const c of totals.conflicts) if (c.outcome === 'left') this.toldLeft.add(c.bookId);
 
         await this.collections.load();
         await this.handleActiveBookAfterSync(downloadedBookIds, deletedBookIds, openBook);
@@ -176,12 +195,13 @@ export class SyncService {
     }
 
     /**
-     * After a two-way sync: if the active book was tombstoned by another
-     * device, switch to the most-recently-active remaining book (or clear
+     * After a sync: if the active book was deleted because another device
+     * deleted it, switch to the most-recently-active remaining book (or clear
      * the session). If it was downloaded but not deleted, silently reload
      * it on boot, the unload keeping the session as a copy only when it
      * holds a message the download lacks; otherwise surface a toast — we
-     * don't wipe a user-open session under the user mid-edit.
+     * don't wipe a user-open session under the user mid-edit. A conflict
+     * needs neither: the session is already on the copy.
      */
     private async handleActiveBookAfterSync(
         downloadedBookIds: Set<string>,
@@ -213,7 +233,7 @@ export class SyncService {
     /**
      * Force push: this device is the source of truth. List cloud, delete
      * anything not local, then unconditionally upload every local entity.
-     * Bypasses the newer-wins decision tree.
+     * Bypasses what a normal sync decides and rebuilds the baselines.
      *
      * @param opts.skipSnapshot If false (default), build a `forcePush`
      * snapshot of the *cloud* before overwriting it. If snapshotting fails
@@ -228,7 +248,7 @@ export class SyncService {
             }
             const backend = await this.backends.getActiveBackend();
             await backend.authenticate();
-            const report = await this.reconciler.forcePushAll(backend);
+            const report = await this.reconciler.forcePushAll(backend, this.baselines.open(backend.id));
             this.snapshot.runRetentionInBackground();
             this.scheduler.notifySyncCompleted();
             return report;
@@ -238,8 +258,8 @@ export class SyncService {
     /**
      * Force pull: cloud is the source of truth. List cloud, delete every
      * local entity not on cloud, then unconditionally download every cloud
-     * entity. Reloads the active session if its book id either disappeared
-     * or was overwritten.
+     * entity, rebuilding the baselines. Reloads the active session if its
+     * book id either disappeared or was overwritten.
      *
      * @param opts.skipSnapshot If false (default), build a `forcePull`
      * snapshot of the *local* IDB before overwriting it. Snapshot failure
@@ -262,7 +282,7 @@ export class SyncService {
         await backend.authenticate();
         const activeBookId = this.session.currentBookId();
         const { report, activeBookGone, activeBookOverwritten } =
-            await this.reconciler.forcePullAll(backend, activeBookId);
+            await this.reconciler.forcePullAll(backend, activeBookId, this.baselines.open(backend.id));
 
         await this.collections.load();
 

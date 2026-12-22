@@ -18,8 +18,8 @@ export function cleanBookForSync(input: unknown): Book {
         name: String(b.name ?? ''),
         collectionId: String(b.collectionId ?? 'root'),
         // 0 fallback (not Date.now()) — legacy rows lacking the field
-        // shouldn't masquerade as "freshly edited now" and clobber a
-        // newer cloud copy under newer-wins. Code paths that genuinely
+        // shouldn't masquerade as "freshly edited now" and outrank a
+        // newer cloud copy. Code paths that genuinely
         // create new entities stamp the real timestamp themselves.
         createdAt: Number(b.createdAt) || 0,
         lastActiveAt: Number(b.lastActiveAt) || 0,

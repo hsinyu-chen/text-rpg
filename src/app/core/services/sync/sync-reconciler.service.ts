@@ -1,17 +1,58 @@
 import { Injectable, inject } from '@angular/core';
-import { ROOT_COLLECTION_ID } from '@app/core/models/types';
+import { Book, ROOT_COLLECTION_ID } from '@app/core/models/types';
 import {
-    SyncBackend, SyncResource, SnapshotLocalPayload, SyncDirection,
-    SyncReport, ForcePushReport, ForcePullReport
+    SyncBackend, SyncResource, SnapshotLocalPayload, SyncDirection, SyncError,
+    SyncReport, ForcePushReport, ForcePullReport, RemoteEntry
 } from './sync.types';
 import { errMsg } from './error.util';
 import { PendingDeletion, SyncTombstoneTracker } from './tombstone-tracker.service';
-import { ResourceAdapterRegistry, SyncEntity } from './resource-adapter';
+import { ResourceAdapter, ResourceAdapterRegistry, SyncEntity } from './resource-adapter';
+import { BookBackupService } from './book-backup.service';
+import { holdsAllOf } from './book-containment';
+import { BookPair, judgeTimes, judgeVersions } from './book-direction';
+import { cleanBookForSync } from './clean.util';
+import type { SyncBaseline } from './sync-baseline.store';
+
+/** A Book whose version on this device must be kept as a copy, as the sync listed it. */
+export interface BookConflict {
+    readonly id: string;
+    readonly name: string;
+    /** This device's `lastActiveAt`. */
+    readonly local: number;
+    /** The cloud's version and the time it is listed with; `null` when the Book was deleted elsewhere. */
+    readonly cloud: { readonly book: Book; readonly listedAt: number } | null;
+}
 
 export interface ReconcileResult {
     totals: SyncReport;
+    /** The Books of which this device now holds the cloud's version in place of its own; a conflict is not one of them. */
     downloadedBookIds: Set<string>;
     deletedBookIds: Set<string>;
+    /** Left as they were on this device; `totals.conflicts` is for whoever settles them. */
+    conflicts: BookConflict[];
+}
+
+/** One `reconcileAll` run, shared by its resources. */
+interface Round {
+    readonly backend: SyncBackend;
+    readonly direction: SyncDirection;
+    readonly baseline: SyncBaseline;
+    readonly downloadedBookIds: Set<string>;
+    readonly deletedBookIds: Set<string>;
+    readonly conflicts: BookConflict[];
+}
+
+function emptyReport(): SyncReport {
+    return { uploaded: 0, downloaded: 0, deleted: 0, errors: [], conflicts: [] };
+}
+
+/** Uploads `entity` and, with a `baseline`, records both sides at the time it sent; rejects when the write fails. */
+export async function writeToCloud(
+    backend: SyncBackend, adapter: ResourceAdapter, resource: SyncResource, entity: SyncEntity, baseline: SyncBaseline | null,
+): Promise<void> {
+    const { json, lastActiveAt } = adapter.serialize(entity);
+    await backend.write(resource, entity.id, json, lastActiveAt);
+    baseline?.set(entity.id, { local: lastActiveAt, remote: lastActiveAt });
 }
 
 export interface ForcePullResult {
@@ -33,20 +74,24 @@ const _RESOURCES_EXHAUSTIVE: Record<SyncResource, true> = {
 void _RESOURCES_EXHAUSTIVE;
 
 /**
- * Pure sync reconciliation engine. Owns the newer-wins decision tree, the
- * tombstone two-phase apply, the drift self-heal loop, and the local ↔
- * cloud entity (de)serialization. Stateless across runs except for the
- * `selfHealedIds` per-process cap.
+ * Sync reconciliation engine: writes this device's IndexedDB and the cloud.
+ * Carries out the direction of each Book (`book-direction.ts`) and newer-wins
+ * for collections, the tombstone two-phase apply, the drift self-heal loop,
+ * and keeping the version of a Book its writes replace (BookBackupService).
+ * Stateless across runs except for the `selfHealedIds` per-process cap; the
+ * baselines are the caller's.
  *
  * Doesn't touch the active session, the auto-sync scheduler, or the
- * inFlight mutex — those are SyncService concerns. Caller passes a ready-
- * to-use backend (already authenticated) and gets back the reconciliation
- * result; SyncService translates that into UI side-effects.
+ * inFlight mutex — those are SyncService concerns. Conflicts are only
+ * detected here and handed back. Caller passes a ready-to-use backend
+ * (already authenticated) and gets back the reconciliation result;
+ * SyncService translates that into UI side-effects.
  */
 @Injectable({ providedIn: 'root' })
 export class SyncReconciler {
     private tombstones = inject(SyncTombstoneTracker);
     private adapters = inject(ResourceAdapterRegistry);
+    private backups = inject(BookBackupService);
 
     /**
      * Per-process cap on self-heal re-uploads. If a backend mutates the
@@ -55,31 +100,36 @@ export class SyncReconciler {
      * → re-upload → next sync's list() reports the mutated value again →
      * mismatch → re-upload. Once we've self-healed an id this session, we
      * trust it; any *real* drift that re-emerges later will flow through
-     * the regular newer-wins path on the next process restart.
+     * the regular direction decision on the next process restart.
      */
     private selfHealedIds = new Set<string>();
 
-    async reconcileAll(backend: SyncBackend, direction: SyncDirection = 'two-way'): Promise<ReconcileResult> {
-        const totals: SyncReport = { uploaded: 0, downloaded: 0, deleted: 0, errors: [] };
-        const downloadedBookIds = new Set<string>();
-        const deletedBookIds = new Set<string>();
+    /** Books are judged against `baseline`, which takes each one as soon as it is written; collections stay newer-wins. */
+    async reconcileAll(backend: SyncBackend, direction: SyncDirection, baseline: SyncBaseline): Promise<ReconcileResult> {
+        const totals = emptyReport();
+        const round: Round = { backend, direction, baseline, downloadedBookIds: new Set(), deletedBookIds: new Set(), conflicts: [] };
 
         for (const resource of RESOURCES) {
-            const r = await this.syncResource(backend, resource, direction, downloadedBookIds, deletedBookIds);
+            const r = await this.syncResource(round, resource);
             totals.uploaded += r.uploaded;
             totals.downloaded += r.downloaded;
             totals.deleted += r.deleted;
             totals.errors.push(...r.errors);
         }
 
-        return { totals, downloadedBookIds, deletedBookIds };
+        return { totals, downloadedBookIds: round.downloadedBookIds, deletedBookIds: round.deletedBookIds, conflicts: round.conflicts };
     }
 
-    async forcePushAll(backend: SyncBackend): Promise<ForcePushReport> {
+    /**
+     * Records each Book it uploads in `baseline` and, once the Books are pushed, forgets the Books this device
+     * does not have; a resource it aborts leaves `baseline` as it was.
+     */
+    async forcePushAll(backend: SyncBackend, baseline: SyncBaseline): Promise<ForcePushReport> {
         const report: ForcePushReport = { uploaded: 0, deletedRemote: 0, errors: [] };
 
         for (const resource of RESOURCES) {
             const adapter = this.adapters.get(resource);
+            const bookBaseline = resource === 'book' ? baseline : null;
             const localList = await adapter.list();
             const localIds = new Set(localList.map(l => l.id));
             const remoteList = await backend.list(resource);
@@ -92,8 +142,8 @@ export class SyncReconciler {
             // so other devices receive the message.
             //
             // Abort the resource if cleanup fails. Stale tombstones from
-            // other devices typically lose to our fresh upload's lastActiveAt
-            // (newer-wins), but if the user is force-pushing a restored-from-
+            // other devices typically lose to our fresh upload's lastActiveAt,
+            // but if the user is force-pushing a restored-from-
             // snapshot entity its lastActiveAt may be older than the stale
             // tombstone's deletedAt — in which case other devices would
             // delete it on next sync. Force-push is destructive on intent;
@@ -122,14 +172,14 @@ export class SyncReconciler {
 
             for (const local of localList) {
                 try {
-                    const { json, lastActiveAt } = adapter.serialize(local);
-                    await backend.write(resource, local.id, json, lastActiveAt);
+                    await writeToCloud(backend, adapter, resource, local, bookBaseline);
                     report.uploaded++;
                 } catch (e) {
                     console.error(`[Sync] forcePush: failed to upload ${resource} ${local.id}`, e);
                     report.errors.push({ resource, id: local.id, op: 'upload', message: errMsg(e) });
                 }
             }
+            bookBaseline?.retainOnly(localIds);
         }
 
         // Pending deletions are now redundant — anything we wanted gone is gone.
@@ -138,7 +188,11 @@ export class SyncReconciler {
         return report;
     }
 
-    async forcePullAll(backend: SyncBackend, activeBookId: string | null): Promise<ForcePullResult> {
+    /**
+     * Records each Book it downloads in `baseline` and, once the Books are pulled, forgets the Books the cloud
+     * does not have; a list that fails leaves `baseline` as it was.
+     */
+    async forcePullAll(backend: SyncBackend, activeBookId: string | null, baseline: SyncBaseline): Promise<ForcePullResult> {
         const report: ForcePullReport = { downloaded: 0, deletedLocal: 0, errors: [] };
         let activeBookGone = false;
         let activeBookOverwritten = false;
@@ -168,14 +222,18 @@ export class SyncReconciler {
             for (const remote of remoteList) {
                 try {
                     const json = await backend.read(resource, remote.id);
-                    await adapter.applyRemote(json);
-                    if (resource === 'book' && remote.id === activeBookId) activeBookOverwritten = true;
+                    const stored = await adapter.applyRemote(json);
+                    if (resource === 'book') {
+                        baseline.set(remote.id, { local: adapter.timestampOf(stored), remote: remote.lastActiveAt });
+                        if (remote.id === activeBookId) activeBookOverwritten = true;
+                    }
                     report.downloaded++;
                 } catch (e) {
                     console.error(`[Sync] forcePull: failed to download ${resource} ${remote.id}`, e);
                     report.errors.push({ resource, id: remote.id, op: 'download', message: errMsg(e) });
                 }
             }
+            if (resource === 'book') baseline.retainOnly(remoteIds);
         }
 
         // Pending deletions are obsolete after a force pull.
@@ -207,15 +265,11 @@ export class SyncReconciler {
         };
     }
 
-    private async syncResource(
-        backend: SyncBackend,
-        resource: SyncResource,
-        direction: SyncDirection,
-        downloadedBookIds: Set<string>,
-        deletedBookIds: Set<string>
-    ): Promise<SyncReport> {
-        const report: SyncReport = { uploaded: 0, downloaded: 0, deleted: 0, errors: [] };
+    private async syncResource(round: Round, resource: SyncResource): Promise<SyncReport> {
+        const { backend, direction } = round;
+        const report = emptyReport();
         const adapter = this.adapters.get(resource);
+        const baseline = this.baselineFor(round, resource);
 
         let localList: SyncEntity[] = await adapter.list();
         const remoteList = await backend.list(resource);
@@ -283,8 +337,8 @@ export class SyncReconciler {
         // if NEITHER side beat the tombstone, both sides are pre-delete and
         // need to go (deleting only local would leave the cloud copy to
         // resurrect on the next sync). If either side is newer, that's a
-        // post-delete restore/edit — keep it, let the regular newer-wins
-        // loop pick the winner.
+        // post-delete restore/edit — keep it, let the main loop pick the
+        // direction.
         if (direction !== 'push-only') {
             let tombstones;
             try {
@@ -307,17 +361,29 @@ export class SyncReconciler {
                 const remoteTime = remote ? remote.lastActiveAt : -Infinity;
                 if (localTime > tomb.deletedAt || remoteTime > tomb.deletedAt) continue;
                 // Mark as just-deleted *before* attempting any I/O so the
-                // newer-wins loop below skips this id even on storage/backend
+                // main loop skips this id even on storage/backend
                 // failure. Without this, a failed local delete would leave the
                 // entity in localById and the main loop would re-upload it,
                 // resurrecting on cloud. `deletedBookIds` is the opposite — it
                 // only counts entries actually removed from IDB (caller uses it
                 // to decide active-book reload).
                 justDeletedIds.add(tomb.id);
+                const known = baseline?.get(tomb.id);
                 try {
-                    if (local) {
-                        await adapter.delete(tomb.id);
-                        if (resource === 'book') deletedBookIds.add(tomb.id);
+                    if (local && known && known.local !== localTime) {
+                        console.warn(`[Sync ${resource} ${tomb.id.slice(0, 8)}] deleted elsewhere, with changes here not uploaded → conflict (local=${localTime}, deletedAt=${tomb.deletedAt})`);
+                        round.conflicts.push({ id: tomb.id, name: local.name, local: localTime, cloud: null });
+                    } else if (local) {
+                        const deleted = await adapter.deleteOver(tomb.id, localTime);
+                        if (!deleted) {
+                            console.log(`[Sync ${resource} ${tomb.id.slice(0, 8)}] changed here since the listing → tombstone not applied, judged again next sync`);
+                            continue;
+                        }
+                        if (resource === 'book') {
+                            round.deletedBookIds.add(tomb.id);
+                            // Matching the baseline does not mean that this version still is anywhere else.
+                            await this.keepReplaced(deleted as Book, 'delete', report);
+                        }
                         localById.delete(tomb.id);
                         report.deleted++;
                     }
@@ -341,7 +407,7 @@ export class SyncReconciler {
         // Refresh localList in case tombstones removed entries.
         localList = Array.from(localById.values());
 
-        // Single newer-wins loop over the union of local + remote ids.
+        // One loop over the union of local + remote ids.
         const allIds = new Set<string>([
             ...localList.map(l => l.id),
             ...remoteById.keys()
@@ -349,10 +415,6 @@ export class SyncReconciler {
 
         const canUpload = direction !== 'pull-only';
         const canDownload = direction !== 'push-only';
-        // Self-heal triggers a re-upload to fix stale cloud metadata. Honour
-        // the same "never write cloud" contract as the rest of pull-only and
-        // skip it; cost is a recurring download until two-way runs elsewhere.
-        const canSelfHeal = canUpload;
 
         for (const id of allIds) {
             // SeaweedFS GET-after-DELETE consistency guard: don't try to read
@@ -370,7 +432,7 @@ export class SyncReconciler {
                 // local is authoritative, upload.
                 if (!canUpload) continue;
                 console.log(`[Sync ${resource} ${id.slice(0, 8)}] local-only → upload (local=${adapter.timestampOf(local)})`);
-                await this.uploadEntity(backend, resource, local, report);
+                await this.uploadEntity(round, resource, local, report);
                 continue;
             }
             if (!local && remote) {
@@ -379,7 +441,11 @@ export class SyncReconciler {
                 // orphan either; the user explicitly asked for push-only).
                 if (!canDownload) continue;
                 console.log(`[Sync ${resource} ${id.slice(0, 8)}] remote-only → download (remote=${remote.lastActiveAt})`);
-                await this.downloadEntity(backend, resource, remote.id, remote.lastActiveAt, report, downloadedBookIds, canSelfHeal);
+                await this.downloadEntity(round, resource, remote, null, report);
+                continue;
+            }
+            if (local && remote && resource === 'book') {
+                await this.syncBookPair(round, local as Book, remote, report);
                 continue;
             }
             if (local && remote) {
@@ -388,49 +454,167 @@ export class SyncReconciler {
                 if (localTime > remoteTime) {
                     if (!canUpload) continue;
                     console.log(`[Sync ${resource} ${id.slice(0, 8)}] local newer → upload (local=${localTime}, remote=${remoteTime}, Δ=${localTime - remoteTime}ms)`);
-                    await this.uploadEntity(backend, resource, local, report);
+                    await this.uploadEntity(round, resource, local, report);
                 } else if (remoteTime > localTime) {
                     if (!canDownload) continue;
                     console.log(`[Sync ${resource} ${id.slice(0, 8)}] remote newer → download (local=${localTime}, remote=${remoteTime}, Δ=${remoteTime - localTime}ms)`);
-                    await this.downloadEntity(backend, resource, remote.id, remoteTime, report, downloadedBookIds, canSelfHeal);
+                    await this.downloadEntity(round, resource, remote, localTime, report);
                 }
             }
         }
 
+        baseline?.retainOnly(new Set([...localById.keys(), ...remoteById.keys()]));
         return report;
     }
 
-    private async uploadEntity(
-        backend: SyncBackend,
-        resource: SyncResource,
-        local: SyncEntity,
-        report: SyncReport
-    ): Promise<void> {
+    /** Moves a Book both sides hold the way `book-direction.ts` judges it; a cloud version it cannot read moves nothing. */
+    private async syncBookPair(round: Round, local: Book, remote: RemoteEntry, report: SyncReport): Promise<void> {
+        const { id } = local;
+        const pair: BookPair = {
+            local: this.adapters.get('book').timestampOf(local),
+            remote: remote.lastActiveAt,
+            known: round.baseline.get(id),
+            direction: round.direction,
+        };
+        const times = `local=${pair.local}, remote=${pair.remote}, baseline=${pair.known ? `${pair.known.local}/${pair.known.remote}` : 'none'}`;
+        const log = (what: string) => console.log(`[Sync book ${id.slice(0, 8)}] ${what} (${times})`);
+
+        switch (judgeTimes(pair)) {
+            case 'matched':
+                round.baseline.set(id, { local: pair.local, remote: pair.remote });
+                return;
+            case 'none':
+                return;
+            case 'assumeOwn':
+                round.baseline.set(id, { local: pair.local, remote: pair.local });
+                return;
+            case 'upload':
+                log('changed here → upload');
+                await this.uploadEntity(round, 'book', local, report);
+                return;
+            case 'read':
+                break;
+        }
+
+        let json: string;
         try {
-            const { json, lastActiveAt } = this.adapters.get(resource).serialize(local);
-            await backend.write(resource, local.id, json, lastActiveAt);
-            report.uploaded++;
+            json = await round.backend.read('book', id);
         } catch (e) {
-            console.error(`[Sync] Failed to upload ${resource} ${local.id}`, e);
-            report.errors.push({ resource, id: local.id, op: 'upload', message: errMsg(e) });
+            this.fail(report, { resource: 'book', id, op: 'download' }, 'Failed to read the cloud version, neither side changed', e);
+            return;
+        }
+        let cloud: Book;
+        try {
+            cloud = cleanBookForSync(JSON.parse(json));
+        } catch (e) {
+            // A body that does not parse holds nothing to protect, but only a version the cloud has not had replaces it.
+            if (round.direction !== 'pull-only' && pair.local !== pair.known?.local) await this.uploadEntity(round, 'book', local, report);
+            else this.fail(report, { resource: 'book', id, op: 'download' }, 'The cloud version is not valid JSON', e);
+            return;
+        }
+
+        if ([local, cloud].flatMap(b => [...b.messages, ...b.files]).some(part => part === null || typeof part !== 'object')) {
+            this.fail(report, { resource: 'book', id, op: 'download' }, 'Neither side changed', new Error('One of the two versions has a damaged message or file'));
+            return;
+        }
+
+        switch (judgeVersions(pair, cleanBookForSync(local), cloud)) {
+            case 'matched':
+                round.baseline.set(id, { local: pair.local, remote: pair.remote });
+                return;
+            case 'none':
+                return;
+            case 'keepCloudThenUpload':
+                try {
+                    await this.backups.keep(cloud, 'remote');
+                } catch (e) {
+                    this.fail(report, { resource: 'book', id, op: 'upload' }, 'Failed to keep the cloud version, not uploaded', e);
+                    return;
+                }
+                log('newer here, the cloud version kept on this device → upload');
+                await this.uploadEntity(round, 'book', local, report);
+                return;
+            case 'upload':
+                log('the cloud has nothing this device lacks → upload');
+                await this.uploadEntity(round, 'book', local, report);
+                return;
+            case 'download':
+                log('the cloud version is the one to have → download');
+                await this.applyDownload(round, 'book', remote, json, pair.local, report);
+                return;
+            case 'conflict':
+                console.warn(`[Sync book ${id.slice(0, 8)}] each side has what the other lacks → conflict (${times})`);
+                round.conflicts.push({ id, name: local.name, local: pair.local, cloud: { book: cloud, listedAt: pair.remote } });
         }
     }
 
+    private fail(report: SyncReport, error: Omit<SyncError, 'message'>, what: string, e: unknown): void {
+        console.error(`[Sync ${error.resource} ${error.id.slice(0, 8)}] ${what}`, e);
+        report.errors.push({ ...error, message: errMsg(e) });
+    }
+
+    /**
+     * Keeps this device's version of a Book that the sync just replaced or deleted. Failing to keep it is reported
+     * and leaves that write as done: holding it back would keep this device on the old version.
+     */
+    private async keepReplaced(book: Book, op: 'download' | 'delete', report: SyncReport): Promise<void> {
+        try {
+            await this.backups.keep(book, 'local');
+        } catch (e) {
+            this.fail(report, { resource: 'book', id: book.id, op }, 'Failed to keep the replaced version', e);
+        }
+    }
+
+    /** The round's baselines for `resource`: Books only, collections staying newer-wins. */
+    private baselineFor(round: Round, resource: SyncResource): SyncBaseline | null {
+        return resource === 'book' ? round.baseline : null;
+    }
+
+    private async uploadEntity(round: Round, resource: SyncResource, local: SyncEntity, report: SyncReport): Promise<void> {
+        try {
+            await writeToCloud(round.backend, this.adapters.get(resource), resource, local, this.baselineFor(round, resource));
+            report.uploaded++;
+        } catch (e) {
+            this.fail(report, { resource, id: local.id, op: 'upload' }, 'Failed to upload', e);
+        }
+    }
+
+    /** Reads the cloud's `remote` and stores it as {@link applyDownload} does. */
     private async downloadEntity(
-        backend: SyncBackend,
-        resource: SyncResource,
-        id: string,
-        expectedRemoteLastActive: number,
-        report: SyncReport,
-        downloadedBookIds: Set<string>,
-        canSelfHeal: boolean
+        round: Round, resource: SyncResource, remote: RemoteEntry, expectedLocal: number | null, report: SyncReport,
     ): Promise<void> {
+        let json: string;
+        try {
+            json = await round.backend.read(resource, remote.id);
+        } catch (e) {
+            this.fail(report, { resource, id: remote.id, op: 'download' }, 'Failed to download', e);
+            return;
+        }
+        await this.applyDownload(round, resource, remote, json, expectedLocal, report);
+    }
+
+    /**
+     * Stores the body `json` of `remote` only while this device's entity is still at `expectedLocal` (`null`: none), as
+     * listed, and keeps the Book it replaced when the cloud's version lacks a part of it.
+     */
+    private async applyDownload(
+        round: Round, resource: SyncResource, remote: RemoteEntry, json: string, expectedLocal: number | null, report: SyncReport,
+    ): Promise<void> {
+        const { id, lastActiveAt: listedAt } = remote;
         try {
             const adapter = this.adapters.get(resource);
-            const json = await backend.read(resource, id);
-            const stored = await adapter.applyRemote(json);
+            const applied = await adapter.applyRemoteOver(json, expectedLocal);
+            if (!applied) {
+                console.log(`[Sync ${resource} ${id.slice(0, 8)}] changed here since the listing → not downloaded, judged again next sync`);
+                return;
+            }
+            const { written, replaced } = applied;
             report.downloaded++;
-            if (resource === 'book') downloadedBookIds.add(id);
+            if (resource === 'book') {
+                round.downloadedBookIds.add(id);
+                if (replaced && !holdsAllOf(written as Book, cleanBookForSync(replaced))) await this.keepReplaced(replaced as Book, 'download', report);
+            }
+            this.baselineFor(round, resource)?.set(id, { local: adapter.timestampOf(written), remote: listedAt });
 
             // Self-heal: if the body's lastActiveAt differs from what list()
             // reported via metadata, the cloud's `last_active` metadata is
@@ -440,28 +624,27 @@ export class SyncReconciler {
             // Suppressed under `pull-only` — the user opted out of writing
             // to cloud, so we accept a recurring download until the next
             // two-way sync (from this device or another) fixes the metadata.
-            if (!canSelfHeal) return;
-            const bodyTime = adapter.timestampOf(stored);
+            if (round.direction === 'pull-only') return;
+            const bodyTime = adapter.timestampOf(written);
             // 1000ms slack so a backend that truncates metadata to
             // second precision (or rounds in any sub-second way) doesn't
             // trigger a redundant re-upload every session. Legacy uploads
             // missing metadata fall back to either body extraction (where
             // bodyTime matches) or modifiedAt (where the gap is typically
             // minutes), both well outside this window.
-            const drift = Math.abs(bodyTime - expectedRemoteLastActive);
+            const drift = Math.abs(bodyTime - listedAt);
             if (drift > 1000) {
                 const healKey = `${resource}:${id}`;
                 if (this.selfHealedIds.has(healKey)) {
-                    console.warn(`[Sync ${resource} ${id.slice(0, 8)}] self-heal already attempted this session, skipping (body=${bodyTime}, expected=${expectedRemoteLastActive}); backend may be mutating metadata`);
+                    console.warn(`[Sync ${resource} ${id.slice(0, 8)}] self-heal already attempted this session, skipping (body=${bodyTime}, expected=${listedAt}); backend may be mutating metadata`);
                 } else {
                     this.selfHealedIds.add(healKey);
-                    console.warn(`[Sync ${resource} ${id.slice(0, 8)}] self-heal: body=${bodyTime} ≠ expected=${expectedRemoteLastActive} (Δ=${bodyTime - expectedRemoteLastActive}ms) → re-upload`);
-                    await this.uploadEntity(backend, resource, stored, report);
+                    console.warn(`[Sync ${resource} ${id.slice(0, 8)}] self-heal: body=${bodyTime} ≠ expected=${listedAt} (Δ=${bodyTime - listedAt}ms) → re-upload`);
+                    await this.uploadEntity(round, resource, written, report);
                 }
             }
         } catch (e) {
-            console.error(`[Sync] Failed to download ${resource} ${id}`, e);
-            report.errors.push({ resource, id, op: 'download', message: errMsg(e) });
+            this.fail(report, { resource, id, op: 'download' }, 'Failed to store the download', e);
         }
     }
 }

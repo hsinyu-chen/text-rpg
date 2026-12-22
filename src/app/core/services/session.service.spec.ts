@@ -74,6 +74,15 @@ function fakeBooks(stored: Map<string, Book>) {
             stored.set(id, written);
             return { written };
         }),
+        replaceKeepingCopy: vi.fn(async (id: string, expected: number, incoming: Book | null, copyOf: (b: Book) => Book): Promise<Book | null> => {
+            const current = stored.get(id);
+            if (current?.lastActiveAt !== expected) return null;
+            const copy = copyOf(current);
+            stored.set(copy.id, copy);
+            if (incoming) stored.set(id, incoming);
+            else stored.delete(id);
+            return copy;
+        }),
     };
 }
 
@@ -322,6 +331,85 @@ describe('SessionService', () => {
                 expect(service.currentBookId()).toBe('old');
                 expect(state.messages().map(m => m.id)).toEqual(['m1', 'theirs']);
             });
+        });
+    });
+
+    describe('keepBothVersions', () => {
+        const cache = { kbCacheName: 'cache', kbCacheExpireTime: 5, kbCacheTokens: 6, kbCacheHash: 'hash' };
+        const here = book({ collectionId: 'c1', lastActiveAt: 400, messages: [model('m1'), model('mine')], stats: { ...book().stats, ...cache } });
+        const incoming = book({ collectionId: 'c1', lastActiveAt: 500, messages: [model('m1'), model('theirs')] });
+
+        beforeEach(() => {
+            vi.spyOn(Date, 'now').mockReturnValue(900);
+            vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+            stored.set('taken', book({ id: 'taken', name: 'ui.CONFLICT_COPY_NAME|Act 1', collectionId: 'c1' }));
+        });
+
+        it.each<[string, Book | null, Book | undefined]>([
+            ['the cloud\'s under the id', incoming, incoming],
+            ['nothing under the id of a Book deleted elsewhere', null, undefined],
+        ])('stores this version as a named copy without its server cache and %s, leaving the session alone', async (_what, replacement, under) => {
+            stored.set('old', here);
+
+            const copy = await service.keepBothVersions('old', 400, replacement);
+
+            expect(copy).toEqual({
+                ...here, id: copy!.id, name: 'ui.CONFLICT_COPY_NAME|Act 1-1', createdAt: 900, lastActiveAt: 900,
+                stats: { ...here.stats, kbCacheName: null, kbCacheExpireTime: null, kbCacheTokens: 0, kbCacheHash: null },
+            });
+            expect(stored.get(copy!.id)).toBe(copy);
+            expect(stored.get('old')).toBe(under);
+            expect(service.currentBookId()).toBeNull();
+            expect(snackBar.open).not.toHaveBeenCalled();
+            expect(service.lastSavedAt()).toBe(0);
+        });
+
+        it.each<[string, () => void]>([
+            ['is at another version', () => stored.set('old', { ...here, lastActiveAt: 450 })],
+            ['is gone', () => undefined],
+        ])('writes nothing when the stored Book %s', async (_case, arrange) => {
+            arrange();
+            const before = [...stored];
+
+            await expect(service.keepBothVersions('old', 400, incoming)).resolves.toBeNull();
+
+            expect([...stored]).toEqual(before);
+        });
+
+        it('moves a session on that version onto the copy after the saves before it, reloading nothing and keeping the server cache', async () => {
+            await openBook({ ...here, stats: book().stats });
+            stored.set('old', here);
+            state.messages.set([model('m1'), model('mine'), model('unsaved')]);
+            const first = deferred<SessionWrite>();
+            writer.write.mockReturnValueOnce(first.promise);
+
+            const save = service.saveCurrentSessionToBook({ bumpTimestamp: false });
+            const keep = service.keepBothVersions('old', 400, incoming);
+            await flush();
+            expect(books.replaceKeepingCopy).not.toHaveBeenCalled();
+            first.resolve({ kind: 'written', lastActiveAt: 400 });
+            await save;
+            const copy = await keep;
+
+            expect(copy!.stats).toMatchObject(cache);
+            expect(service.currentBookId()).toBe(copy!.id);
+            expect(state.messages().map(m => m.id)).toEqual(['m1', 'mine', 'unsaved']);
+            expect(chatRepo.deleteMessages).not.toHaveBeenCalled();
+
+            await service.saveCurrentSessionToBook();
+            expect(writer.write).toHaveBeenLastCalledWith(copy!.id, 900, { bumpTimestamp: true, onStale: 'copy' });
+        });
+
+        it('leaves a session on another version of the Book to its next save', async () => {
+            await openBook(book({ collectionId: 'c1', lastActiveAt: 300, messages: [model('m1')] }));
+            stored.set('old', here);
+
+            const copy = await service.keepBothVersions('old', 400, incoming);
+
+            expect(copy!.stats.kbCacheName).toBeNull();
+            expect(service.currentBookId()).toBe('old');
+            await service.saveCurrentSessionToBook();
+            expect(writer.write).toHaveBeenLastCalledWith('old', 300, { bumpTimestamp: true, onStale: 'copy' });
         });
     });
 

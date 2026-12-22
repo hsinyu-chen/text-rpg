@@ -1,4 +1,4 @@
-import { Component, DestroyRef, ViewContainerRef, afterNextRender, computed, effect, inject, signal, viewChild } from '@angular/core';
+import { Component, DestroyRef, ViewContainerRef, afterNextRender, computed, effect, inject, signal, untracked, viewChild } from '@angular/core';
 import { MatSidenavModule } from '@angular/material/sidenav';
 import { MatIconModule } from '@angular/material/icon';
 import { MatButtonModule } from '@angular/material/button';
@@ -20,6 +20,8 @@ import { LoadingService } from './core/services/loading.service';
 import { LLMProviderInitService } from './core/services/llm-provider-init.service';
 import { SyncProviderInitService } from './core/services/sync/sync-provider-init.service';
 import { SyncService } from './core/services/sync/sync.service';
+import { syncConflictText } from './core/services/sync/sync-conflict-text';
+import type { SyncConflict } from './core/services/sync/sync.types';
 import { IdleService } from './core/services/idle.service';
 import { SpaceInvadersComponent } from './features/screensaver/space-invaders.component';
 import { CodeScreensaverComponent } from './features/screensaver/code-screensaver.component';
@@ -157,6 +159,11 @@ export class AppComponent {
       this.handleRemoteUpdate(update.bookId);
     });
 
+    effect(() => {
+      const conflicts = this.sync.autoSyncConflicts();
+      if (conflicts.length > 0) untracked(() => void this.tellConflicts(conflicts));
+    });
+
     // Embedded slot is always rendered (visibility is CSS-driven via
     // [class.is-active]), so its ViewContainerRef is stable for the
     // AppComponent's lifetime. Register once after first render.
@@ -252,6 +259,13 @@ export class AppComponent {
     void firstValueFrom(ref.afterDismissed()).then(() => {
       if (this.appUpdateSnackRef === ref) this.appUpdateSnackRef = null;
     });
+  }
+
+  /** Waits for an open newer-version prompt to close: the snack bar shows one message, and opening another dismisses the first unread. */
+  private async tellConflicts(conflicts: readonly SyncConflict[]): Promise<void> {
+    if (this.remoteUpdateSnackRef) await firstValueFrom(this.remoteUpdateSnackRef.afterDismissed());
+    const text = syncConflictText(conflicts, this.session.currentBookId(), (key, params) => this.i18n.translate(key, params));
+    this.snackBar.open(text, this.i18n.translate('ui.CLOSE'), { duration: 0 });
   }
 
   private handleRemoteUpdate(bookId: string): void {

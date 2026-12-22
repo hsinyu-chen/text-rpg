@@ -1,0 +1,91 @@
+import { Injectable, inject } from '@angular/core';
+import { KVStore } from '../kv/kv-store';
+import type { SyncBackendId } from './sync.types';
+
+/** A Book as this device last matched it with the cloud: its own `lastActiveAt` then, and the one the cloud listed. */
+export interface BookBaseline {
+    readonly local: number;
+    readonly remote: number;
+}
+
+/** One sync's baselines: read once when opened, each change stored at once. */
+export interface SyncBaseline {
+    get(bookId: string): BookBaseline | undefined;
+    set(bookId: string, baseline: BookBaseline): void;
+    /** Forgets every Book it holds that is not in `bookIds`. */
+    retainOnly(bookIds: ReadonlySet<string>): void;
+}
+
+const BASELINE_KEY_PREFIX = 'sync_baseline_';
+
+/** The valid entries of a stored value; one that does not parse holds none. */
+function parseBaselines(raw: string | null): Map<string, BookBaseline> {
+    const valid = new Map<string, BookBaseline>();
+    if (raw === null) return valid;
+    let books: unknown;
+    try {
+        books = (JSON.parse(raw) as { books?: unknown } | null)?.books;
+    } catch {
+        return valid;
+    }
+    if (books === null || typeof books !== 'object') return valid;
+    for (const [bookId, entry] of Object.entries(books)) {
+        const { local, remote } = (entry ?? {}) as Record<string, unknown>;
+        if (Number.isFinite(local) && Number.isFinite(remote)) valid.set(bookId, { local: local as number, remote: remote as number });
+    }
+    return valid;
+}
+
+class StoredBaseline implements SyncBaseline {
+    private readonly books: Map<string, BookBaseline>;
+
+    constructor(private readonly kv: KVStore, private readonly key: string) {
+        this.books = this.read();
+    }
+
+    get(bookId: string): BookBaseline | undefined {
+        return this.books.get(bookId);
+    }
+
+    set(bookId: string, baseline: BookBaseline): void {
+        const held = this.books.get(bookId);
+        if (held?.local === baseline.local && held.remote === baseline.remote) return;
+        this.books.set(bookId, baseline);
+        this.store(stored => stored.set(bookId, baseline));
+    }
+
+    retainOnly(bookIds: ReadonlySet<string>): void {
+        const gone = [...this.books.keys()].filter(bookId => !bookIds.has(bookId));
+        if (gone.length === 0) return;
+        for (const bookId of gone) this.books.delete(bookId);
+        this.store(stored => gone.forEach(bookId => stored.delete(bookId)));
+    }
+
+    private read(): Map<string, BookBaseline> {
+        return parseBaselines(this.kv.get(this.key));
+    }
+
+    /**
+     * Changes the baselines stored now, which another tab's sync may have added to. One that is not stored is only
+     * logged: an outdated baseline makes the next sync compare the two versions, which loses neither.
+     */
+    private store(change: (stored: Map<string, BookBaseline>) => void): void {
+        const stored = this.read();
+        change(stored);
+        try {
+            this.kv.set(this.key, JSON.stringify({ books: Object.fromEntries(stored) }));
+        } catch (e) {
+            console.error('[SyncBaselineStore] Storing the baselines failed', e);
+        }
+    }
+}
+
+/** Each sync backend's baselines on this device, one KV key per backend, never synced. */
+@Injectable({ providedIn: 'root' })
+export class SyncBaselineStore {
+    private readonly kv = inject(KVStore);
+
+    open(backendId: SyncBackendId): SyncBaseline {
+        return new StoredBaseline(this.kv, BASELINE_KEY_PREFIX + backendId);
+    }
+}

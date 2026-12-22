@@ -104,7 +104,7 @@ export class S3FileViewerDialogComponent {
         }
     });
 
-    /** Selected entry from the current list — exposes the metadata lastActiveAt that sync uses for newer-wins decisions. */
+    /** Selected entry from the current list — exposes the metadata lastActiveAt that tells a sync whether the cloud's version changed. */
     detailEntry = computed<DisplayEntry | null>(() => {
         const id = this.selectedId();
         if (!id) return null;
@@ -126,7 +126,7 @@ export class S3FileViewerDialogComponent {
         }
     });
 
-    /** True iff metadata lastActiveAt and body lastActiveAt disagree by more than 1s — sync trusts metadata so a mismatch means it can never converge. */
+    /** True iff metadata lastActiveAt and body lastActiveAt disagree by more than 1s — sync lists by metadata, so it takes such a version for a changed one until it has read it. */
     detailLastActiveMismatch = computed<boolean>(() => {
         const meta = this.detailEntry()?.lastActiveAt;
         const body = this.detailBodyLastActive();

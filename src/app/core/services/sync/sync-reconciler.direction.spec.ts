@@ -3,6 +3,8 @@ import { TestBed } from '@angular/core/testing';
 import { SyncReconciler } from './sync-reconciler.service';
 import { ResourceAdapter, ResourceAdapterRegistry, SyncEntity } from './resource-adapter';
 import { SyncTombstoneTracker } from './tombstone-tracker.service';
+import { BookBackupService } from './book-backup.service';
+import { SyncBaselineStore } from './sync-baseline.store';
 import { KVStore } from '../kv/kv-store';
 import { InMemoryKVStore } from '../../testing/in-memory-kv-store';
 import { RemoteEntry, SyncBackend, SyncDirection, SyncResource, Tombstone } from './sync.types';
@@ -100,6 +102,19 @@ function makeAdapters(): ResourceAdapterRegistry & { _books: Map<string, FakeBoo
             store.set(fb.id, fb);
             return fb as unknown as SyncEntity;
         },
+        applyRemoteOver: async (json, expected) => {
+            const fb = JSON.parse(json) as FakeBook;
+            const replaced = store.get(fb.id);
+            if ((replaced?.lastActiveAt ?? null) !== expected) return null;
+            store.set(fb.id, fb);
+            return { written: fb as unknown as SyncEntity, replaced: replaced as unknown as SyncEntity | undefined };
+        },
+        deleteOver: async (id, expected) => {
+            const stored = store.get(id);
+            if (stored?.lastActiveAt !== expected) return null;
+            store.delete(id);
+            return stored as unknown as SyncEntity;
+        },
         timestampOf: (b) => (b as unknown as FakeBook).lastActiveAt || 0,
     });
     const registry = {
@@ -121,6 +136,7 @@ function setup(): {
         providers: [
             { provide: KVStore, useValue: kv },
             { provide: ResourceAdapterRegistry, useValue: adapters },
+            { provide: BookBackupService, useValue: { keep: async () => undefined } },
         ],
     });
     return {
@@ -132,7 +148,7 @@ function setup(): {
 }
 
 async function run(reconciler: SyncReconciler, backend: SyncBackend, direction: SyncDirection) {
-    return reconciler.reconcileAll(backend, direction);
+    return reconciler.reconcileAll(backend, direction, TestBed.inject(SyncBaselineStore).open('s3'));
 }
 
 function seedLocal(localBooks: Map<string, FakeBook>, b: FakeBook) {

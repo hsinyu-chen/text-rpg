@@ -22,7 +22,7 @@ export interface BookBackupEntry {
 }
 
 /**
- * The versions of Books that a sync on this device replaced, kept on this device: at most {@link BACKUPS_PER_BOOK}
+ * The versions of Books that a sync on this device replaced or deleted, kept on this device: at most {@link BACKUPS_PER_BOOK}
  * per Book, for at most {@link BACKUP_MAX_AGE_DAYS} days.
  */
 @Injectable({ providedIn: 'root' })
@@ -35,14 +35,25 @@ export class BookBackupService {
 
     /**
      * Keeps `book` as the version on `side` that a sync replaces now, then drops the versions beyond the limits;
-     * rejects only when the version is not stored.
+     * rejects only when the version is not stored. That version (`lastActiveAt`) of the Book takes one place however
+     * often it is kept, as by a sync that is retried after keeping it, and counts from the last time.
      */
     async keep(book: Book, side: BookBackupSide): Promise<void> {
-        await this.backups.put({ bookId: book.id, name: book.name, replacedAt: Date.now(), side, book });
+        const replacedAt = Date.now();
+        await this.backups.put({ bookId: book.id, name: book.name, replacedAt, side, book });
         try {
+            await this.dropEarlier(book, bookBackupKey(book.id, replacedAt));
             await this.prune();
         } catch (e) {
             console.error('[BookBackupService] Dropping the versions beyond the limits failed', e);
+        }
+    }
+
+    /** Drops the version of `book` wherever it is kept but under `key`. */
+    private async dropEarlier(book: Book, key: string): Promise<void> {
+        for (const other of await this.backups.keys()) {
+            if (other === key || parseBookBackupKey(other)?.bookId !== book.id) continue;
+            if ((await this.backups.get(other))?.book.lastActiveAt === book.lastActiveAt) await this.backups.delete(other);
         }
     }
 

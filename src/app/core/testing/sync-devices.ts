@@ -1,0 +1,463 @@
+import { EnvironmentInjector, Injectable, createEnvironmentInjector, inject, signal } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+import { MatSnackBar } from '@angular/material/snack-bar';
+import { vi } from 'vitest';
+import type { BookBackup } from '../models/book-backup.types';
+import type { Book, ChatMessage } from '../models/types';
+import { I18nService } from '../i18n';
+import { AppConfigStore } from '../services/app-config-store';
+import { BookCopyService } from '../services/book-copy.service';
+import { CacheManagerService } from '../services/cache-manager.service';
+import { CollectionService } from '../services/collection.service';
+import { CostService } from '../services/cost.service';
+import { FileSystemService } from '../services/file-system.service';
+import { GameStateService } from '../services/game-state.service';
+import { KVStore } from '../services/kv/kv-store';
+import { LastActiveBookStore } from '../services/last-active-book-store';
+import { LLMProviderRegistryService } from '../services/llm-provider-registry.service';
+import { SessionBookWriter } from '../services/session-book-writer.service';
+import { SessionFileService } from '../services/session-file.service';
+import { SessionService } from '../services/session.service';
+import { BookRepository, type BookUpdate } from '../services/storage/book.repository';
+import { ChatHistoryRepository } from '../services/storage/chat-history.repository';
+import { CollectionRepository } from '../services/storage/collection.repository';
+import { FileRepository } from '../services/storage/file.repository';
+import { AutoSyncScheduler } from '../services/sync/auto-sync-scheduler.service';
+import type { BlobListEntry, BlobMeta, BlobReadResult, BlobStore } from '../services/sync/blob-store';
+import { BookBackupRepository, bookBackupKey } from '../services/sync/book-backup.repository';
+import { BookBackupService } from '../services/sync/book-backup.service';
+import { cleanBookForSync } from '../services/sync/clean.util';
+import { SLASH_TOMBSTONE_LAYOUT } from '../services/sync/domain/tombstone-repository';
+import { GenericSyncBackend } from '../services/sync/generic-sync-backend';
+import { META_LAST_ACTIVE, entryDirPrefix, entryPath } from '../services/sync/layout/sync-paths';
+import { PromptCloudSyncService } from '../services/sync/prompt-cloud-sync.service';
+import { ResourceAdapterRegistry } from '../services/sync/resource-adapter';
+import { SnapshotService } from '../services/sync/snapshot.service';
+import { SyncBackendResolver } from '../services/sync/sync-backend-resolver.service';
+import { SyncBaselineStore, type BookBaseline } from '../services/sync/sync-baseline.store';
+import { SyncConflictResolver } from '../services/sync/sync-conflict-resolver.service';
+import { SyncReconciler, type ReconcileResult } from '../services/sync/sync-reconciler.service';
+import { SyncService } from '../services/sync/sync.service';
+import type { SyncBackend, SyncConflict, SyncDirection, SyncReport } from '../services/sync/sync.types';
+import { SyncTombstoneTracker } from '../services/sync/tombstone-tracker.service';
+import { InMemoryKVStore } from './in-memory-kv-store';
+
+const BASELINE_KEY = 'sync_baseline_s3';
+
+export function buildBook(id: string, overrides: Partial<Book> = {}): Book {
+    return cleanBookForSync({ id, name: id, collectionId: 'root', createdAt: 1, ...overrides });
+}
+
+/** Everything a player would miss of `book`: each message's text and summary, and each `|`-separated part of its files. */
+export function textsOf(book: Book): string[] {
+    return [
+        ...book.messages.flatMap(m => (m.summary ? [m.content, m.summary] : [m.content])),
+        ...book.files.flatMap(f => f.content.split('|')),
+    ];
+}
+
+/** A cloud's files in memory. */
+export class FakeBlobStore implements BlobStore {
+    readonly files = new Map<string, { text: string; meta: BlobMeta; modifiedAt: number }>();
+    /** What a listing shows of the metadata stored. */
+    listedMeta: (meta: BlobMeta) => BlobMeta = meta => meta;
+    /** Awaited before a read or a write of a Book touches the files; one that rejects fails it. */
+    beforeRead: (() => Promise<void>) | null = null;
+    beforeWrite: (() => Promise<void>) | null = null;
+    /** Awaited after a write of a Book has landed; one that rejects loses only the answer. */
+    afterWrite: (() => Promise<void>) | null = null;
+
+    async list(prefix: string): Promise<BlobListEntry[]> {
+        return [...this.files].filter(([path]) => path.startsWith(prefix))
+            .map(([path, f]) => ({ path, meta: this.listedMeta(f.meta), modifiedAt: f.modifiedAt }));
+    }
+
+    async listFolders(prefix: string): Promise<string[]> {
+        const inside = [...this.files.keys()].filter(path => path.startsWith(`${prefix}/`));
+        return [...new Set(inside.map(path => path.slice(prefix.length + 1).split('/')[0]))];
+    }
+
+    async read(path: string): Promise<BlobReadResult> {
+        if (path.startsWith('books/')) await this.beforeRead?.();
+        const file = this.files.get(path);
+        if (!file) throw new Error(`${path} not found`);
+        return { ...file };
+    }
+
+    async write(path: string, text: string, meta: BlobMeta = {}): Promise<void> {
+        const ofBook = path.startsWith('books/');
+        if (ofBook) await this.beforeWrite?.();
+        this.files.set(path, { text, meta, modifiedAt: Date.now() });
+        if (ofBook) await this.afterWrite?.();
+    }
+
+    async remove(path: string): Promise<void> { this.files.delete(path); }
+
+    async removeFolder(folder: string): Promise<void> {
+        for (const path of [...this.files.keys()]) if (path.startsWith(`${folder}/`)) this.files.delete(path);
+    }
+
+    async copy(srcPath: string, dstPath: string): Promise<void> {
+        const { text, meta } = await this.read(srcPath);
+        await this.write(dstPath, text, meta);
+    }
+
+    async exists(path: string): Promise<boolean> { return this.files.has(path); }
+
+    book(id: string): Book | undefined {
+        const file = this.files.get(entryPath('book', id));
+        return file && JSON.parse(file.text) as Book;
+    }
+
+    putBook(book: Book, listedAt = book.lastActiveAt): void {
+        this.files.set(entryPath('book', book.id), { text: JSON.stringify(book), meta: { [META_LAST_ACTIVE]: String(listedAt) }, modifiedAt: Date.now() });
+    }
+
+    books(): Book[] {
+        return [...this.files].filter(([path]) => path.startsWith('books/')).map(([, file]) => JSON.parse(file.text) as Book);
+    }
+}
+
+function backendOver(blob: FakeBlobStore): SyncBackend {
+    return new GenericSyncBackend({
+        id: 's3', label: 'Fake', authActionLabel: '', supportsBackgroundSync: true, blob,
+        lifecycle: {
+            isReady: () => true, isAuthenticated: () => true, authenticate: async () => undefined, initAsync: async () => undefined, configFingerprint: () => 'fake',
+        },
+        entryPathFor: entryPath, entryDirPrefix, tombstoneLayout: SLASH_TOMBSTONE_LAYOUT,
+    });
+}
+
+/** `books_store` over a Map; each call is one transaction, as nothing in it awaits. */
+function bookRepositoryOver(books: Map<string, Book>) {
+    const save = (book: Book): Book => {
+        const clean = structuredClone(cleanBookForSync(book));
+        books.set(clean.id, clean);
+        return clean;
+    };
+    const repository: Pick<BookRepository, 'list' | 'get' | 'save' | 'update' | 'replaceKeepingCopy' | 'delete' | 'deleteIf'> = {
+        list: async () => structuredClone([...books.values()]),
+        get: async id => structuredClone(books.get(id)),
+        save: async book => { save(book); },
+        update: async (id, next): Promise<BookUpdate> => {
+            const stored = structuredClone(books.get(id));
+            const book = next(stored);
+            return book === null ? { written: null, stored } : { written: save(book) };
+        },
+        replaceKeepingCopy: async (id, expected, incoming, copyOf) => {
+            const stored = structuredClone(books.get(id));
+            if (stored?.lastActiveAt !== expected) return null;
+            const copy = save(copyOf(stored));
+            if (incoming) save({ ...incoming, id });
+            else books.delete(id);
+            return copy;
+        },
+        delete: async id => { books.delete(id); },
+        deleteIf: async (id, matches) => {
+            const stored = books.get(id);
+            if (!stored || !matches(stored)) return undefined;
+            books.delete(id);
+            return stored;
+        },
+    };
+    return repository;
+}
+
+/** `book_backups_store` over a Map. */
+function backupRepositoryOver(backups: Map<string, BookBackup>, ever: BookBackup[]): Pick<BookBackupRepository, keyof BookBackupRepository> {
+    return {
+        put: async backup => {
+            const stored = structuredClone(backup);
+            backups.set(bookBackupKey(backup.bookId, backup.replacedAt), stored);
+            ever.push(stored);
+        },
+        get: async key => backups.get(key),
+        keys: async () => [...backups.keys()],
+        mapAll: async map => [...backups.values()].map(map),
+        delete: async key => { backups.delete(key); },
+    };
+}
+
+/** The sync of a build that only compares times: the newer one replaces the other, a deletion removes what is not newer than it. */
+@Injectable()
+export class TimeOnlyReconciler implements Pick<SyncReconciler, 'reconcileAll'> {
+    private readonly tombstones = inject(SyncTombstoneTracker);
+    private readonly adapters = inject(ResourceAdapterRegistry);
+
+    async reconcileAll(backend: SyncBackend, direction: SyncDirection): Promise<ReconcileResult> {
+        const totals: SyncReport = { uploaded: 0, downloaded: 0, deleted: 0, errors: [], conflicts: [] };
+        const downloadedBookIds = new Set<string>();
+        const deletedBookIds = new Set<string>();
+        const adapter = this.adapters.get('book');
+        const local = new Map((await adapter.list()).map(b => [b.id, b]));
+        const remote = new Map((await backend.list('book')).map(r => [r.id, r.lastActiveAt]));
+        const timeHere = (id: string) => { const b = local.get(id); return b ? adapter.timestampOf(b) : -Infinity; };
+        const timeThere = (id: string) => remote.get(id) ?? -Infinity;
+        const settled = new Set<string>();
+
+        if (direction !== 'pull-only') {
+            for (const { id, deletedAt } of this.tombstones.read('book')) {
+                settled.add(id);
+                await backend.writeTombstone('book', id, deletedAt);
+                if (remote.delete(id)) await backend.remove('book', id);
+            }
+            this.tombstones.write('book', []);
+        }
+        if (direction !== 'push-only') {
+            for (const { id, deletedAt } of await backend.listTombstones('book')) {
+                if (settled.has(id) || Math.max(timeHere(id), timeThere(id)) > deletedAt) continue;
+                settled.add(id);
+                if (local.delete(id)) {
+                    await adapter.delete(id);
+                    deletedBookIds.add(id);
+                }
+                if (direction === 'two-way' && remote.delete(id)) await backend.remove('book', id);
+            }
+        }
+        for (const id of new Set([...local.keys(), ...remote.keys()])) {
+            const here = local.get(id);
+            if (settled.has(id) || timeHere(id) === timeThere(id)) continue;
+            if (here && timeHere(id) > timeThere(id)) {
+                if (direction === 'pull-only') continue;
+                const { json, lastActiveAt } = adapter.serialize(here);
+                await backend.write('book', id, json, lastActiveAt);
+                totals.uploaded++;
+            } else if (direction !== 'push-only') {
+                await adapter.applyRemote(await backend.read('book', id));
+                downloadedBookIds.add(id);
+                totals.downloaded++;
+            }
+        }
+        return { totals, downloadedBookIds, deletedBookIds, conflicts: [] };
+    }
+}
+
+class DeviceKVStore extends InMemoryKVStore {
+    /** While set, baselines are not stored, as when the app stops right before storing one. */
+    losesBaselines = false;
+
+    override set(key: string, value: string): void {
+        if (this.losesBaselines && key === BASELINE_KEY) throw new Error('stopped');
+        super.set(key, value);
+    }
+}
+
+export interface DeviceOptions {
+    /** How far this device's clock is ahead. */
+    readonly skew?: number;
+    /** A build that only compares times. */
+    readonly old?: boolean;
+    readonly direction?: SyncDirection;
+}
+
+/** Every device, cloud and clock of one test; `Date.now()` is the clock of the device acting. */
+export class SyncWorld {
+    readonly devices: SyncDevice[] = [];
+    readonly clouds: FakeBlobStore[] = [];
+    readonly cloud = this.addCloud();
+    private now = 1_000_000;
+    private skew = 0;
+    private ids = 0;
+
+    constructor() {
+        vi.spyOn(Date, 'now').mockImplementation(() => this.now + this.skew);
+    }
+
+    tick(ms = 10): void { this.now += ms; }
+
+    nextId(): string { return `m${++this.ids}`; }
+
+    addCloud(): FakeBlobStore {
+        const cloud = new FakeBlobStore();
+        this.clouds.push(cloud);
+        return cloud;
+    }
+
+    device(name: string, options: DeviceOptions = {}): SyncDevice {
+        const device = new SyncDevice(this, name, options);
+        this.devices.push(device);
+        return device;
+    }
+
+    /** Runs `work` on the clock of a device `skew` ahead; a device acting inside another's sync gives the clock back. */
+    async at<T>(skew: number, work: () => T | Promise<T>): Promise<T> {
+        const before = this.skew;
+        this.skew = skew;
+        try {
+            return await work();
+        } finally {
+            this.skew = before;
+        }
+    }
+
+    /** Every text in some Book, on a device or in a cloud, and every version ever kept, those dropped as beyond the limits too. */
+    texts(): Set<string> {
+        return new Set([
+            ...this.devices.flatMap(d => [...d.books.values(), ...d.everKept.map(k => k.book)]),
+            ...this.clouds.flatMap(c => c.books()),
+        ].flatMap(textsOf));
+    }
+
+    lost(texts: Iterable<string>): string[] {
+        const held = this.texts();
+        return [...texts].filter(text => !held.has(text));
+    }
+}
+
+/** One device: its own local stores under the real session, sync service, reconciler, conflict resolver, baselines and kept versions. */
+export class SyncDevice {
+    readonly books = new Map<string, Book>();
+    readonly kept = new Map<string, BookBackup>();
+    /** Every version kept so far, those dropped as beyond the limits too. */
+    readonly everKept: BookBackup[] = [];
+    readonly kv = new DeviceKVStore();
+    readonly notices: SyncConflict[] = [];
+    readonly errors: string[] = [];
+    direction: SyncDirection;
+    cloud: FakeBlobStore;
+    private readonly skew: number;
+    private injector!: EnvironmentInjector;
+
+    constructor(private readonly world: SyncWorld, readonly name: string, options: DeviceOptions) {
+        this.direction = options.direction ?? 'two-way';
+        this.skew = options.skew ?? 0;
+        this.cloud = world.cloud;
+        this.start(options.old ?? false);
+    }
+
+    /** Starts the app again on what is stored, as the `old` build or the current one. */
+    start(old = false): void {
+        this.injector = createEnvironmentInjector([
+            SyncService, SyncConflictResolver, SyncBaselineStore, ResourceAdapterRegistry, SyncTombstoneTracker,
+            BookBackupService, BookCopyService, SessionService, SessionBookWriter,
+            { provide: SyncReconciler, useClass: old ? TimeOnlyReconciler : SyncReconciler },
+            { provide: KVStore, useValue: this.kv },
+            { provide: BookRepository, useValue: bookRepositoryOver(this.books) },
+            { provide: CollectionRepository, useValue: { list: async () => [] } },
+            { provide: BookBackupRepository, useValue: backupRepositoryOver(this.kept, this.everKept) },
+            { provide: SyncBackendResolver, useValue: { activeBackendId: () => 's3', getActiveBackend: async () => backendOver(this.cloud) } },
+            { provide: AutoSyncScheduler, useValue: { register: vi.fn(), notifySyncCompleted: vi.fn(), activeDirection: () => this.direction, recordRun: vi.fn() } },
+            { provide: PromptCloudSyncService, useValue: { registerBackendResolver: vi.fn() } },
+            { provide: SnapshotService, useValue: { registerBackendResolver: vi.fn(), runRetentionInBackground: vi.fn() } },
+            { provide: CollectionService, useValue: { load: async () => undefined } },
+            { provide: GameStateService, useValue: sessionMemory() },
+            { provide: FileRepository, useValue: { save: async () => undefined, clear: async () => undefined } },
+            { provide: ChatHistoryRepository, useValue: {
+                saveMessages: async () => undefined, saveSunkUsage: async () => undefined, deleteMessages: async () => undefined, deleteSunkUsage: async () => undefined,
+            } },
+            { provide: LLMProviderRegistryService, useValue: { getActiveModelId: () => '', getActiveModels: () => [] } },
+            { provide: CacheManagerService, useValue: { resetCacheState: vi.fn(), startStorageTimer: vi.fn() } },
+            { provide: LastActiveBookStore, useValue: { id: signal(null), set: vi.fn() } },
+            { provide: MatSnackBar, useValue: { open: vi.fn() } },
+            { provide: I18nService, useValue: { translate: (key: string, p?: Record<string, string>) => (key === 'ui.CONFLICT_COPY_NAME' ? `${p?.['name']} (copy)` : key) } },
+            ...[CostService, FileSystemService, AppConfigStore, SessionFileService].map(token => ({ provide: token, useValue: {} })),
+        ], TestBed.inject(EnvironmentInjector));
+    }
+
+    get session(): SessionService { return this.injector.get(SessionService); }
+    get sync(): SyncService { return this.injector.get(SyncService); }
+    get pending(): SyncTombstoneTracker { return this.injector.get(SyncTombstoneTracker); }
+
+    baseline(bookId: string): BookBaseline | undefined {
+        return this.injector.get(SyncBaselineStore).open('s3').get(bookId);
+    }
+
+    setBaseline(bookId: string, baseline: BookBaseline): void {
+        this.injector.get(SyncBaselineStore).open('s3').set(bookId, baseline);
+    }
+
+    book(id: string): Book {
+        const book = this.books.get(id);
+        if (!book) throw new Error(`${this.name} has no Book ${id}`);
+        return book;
+    }
+
+    texts(id: string): string[] { return textsOf(this.book(id)); }
+
+    copies(): Book[] { return [...this.books.values()].filter(b => b.name.includes('(copy)')); }
+
+    put(book: Book): void { this.books.set(book.id, book); }
+
+    create(id: string, texts: readonly string[] = []): Promise<void> {
+        return this.act(() => this.put(buildBook(id, {
+            lastActiveAt: Date.now(), messages: texts.map(text => this.message(text)), files: [{ name: 'kb.md', content: 'kb' }],
+        })));
+    }
+
+    /** Changes a stored Book now, as another tab does. */
+    change(id: string, edit: (book: Book) => void): Promise<void> {
+        return this.act(() => {
+            const book = structuredClone(this.book(id));
+            edit(book);
+            this.put({ ...book, lastActiveAt: Date.now() });
+        });
+    }
+
+    /** A turn saying `text`: through the session when the Book is open, in the stored Book otherwise. */
+    play(id: string, text: string): Promise<void> {
+        if (this.session.currentBookId() !== id) return this.change(id, book => { book.messages.push(this.message(text)); });
+        return this.act(() => {
+            this.injector.get(GameStateService).messages.update(messages => [...messages, this.message(text)]);
+            return this.session.saveCurrentSessionToBook();
+        });
+    }
+
+    regenerate(id: string, text: string): Promise<void> {
+        return this.change(id, book => { book.messages.splice(-1, 1, this.message(text)); });
+    }
+
+    editFile(id: string, text: string): Promise<void> {
+        return this.change(id, book => { book.files[0].content += `|${text}`; });
+    }
+
+    summarize(id: string, text: string): Promise<void> {
+        return this.change(id, book => { book.messages[0].summary = text; });
+    }
+
+    open(id: string): Promise<void> { return this.act(() => this.session.loadBook(id, false)); }
+
+    remove(id: string): Promise<void> {
+        return this.act(() => {
+            this.pending.track('book', id);
+            this.books.delete(id);
+        });
+    }
+
+    async runSync(direction: SyncDirection = this.direction): Promise<SyncReport> {
+        const report = await this.act(() => this.sync.syncAll(direction));
+        this.notices.push(...report.conflicts);
+        this.errors.push(...report.errors.map(e => `${e.op} ${e.id}: ${e.message}`));
+        return report;
+    }
+
+    /** Runs `work` on this device's clock. */
+    act<T>(work: () => T | Promise<T>): Promise<T> {
+        return this.world.at(this.skew, work);
+    }
+
+    private message(text: string): ChatMessage {
+        return { id: this.world.nextId(), role: 'model', content: text };
+    }
+}
+
+/** The part of `GameStateService` the session reads and writes. */
+function sessionMemory() {
+    return {
+        loadedFiles: signal(new Map<string, string>()),
+        fileTokenCounts: signal(new Map<string, number>()),
+        messages: signal<ChatMessage[]>([]),
+        sunkUsageHistory: signal<unknown[]>([]),
+        status: signal('idle'),
+        tokenUsage: signal({ freshInput: 0, cached: 0, output: 0, total: 0 }),
+        historyStorageUsageAccumulated: signal(0),
+        storageUsageAccumulated: signal(0),
+        estimatedKbTokens: signal(0),
+        kbCacheTokens: signal(0),
+        kbCacheName: signal<string | null>(null),
+        kbCacheExpireTime: signal<number | null>(null),
+        kbCacheHash: signal<string | null>(null),
+        lastTurnUsage: signal<unknown>(null),
+        lastTurnCost: signal(0),
+        isContextInjected: false,
+    };
+}

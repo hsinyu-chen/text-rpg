@@ -1,0 +1,354 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Book, ChatMessage } from '../../models/types';
+import { SyncWorld, buildBook, textsOf, type FakeBlobStore, type SyncDevice } from '../../testing/sync-devices';
+import type { BookBaseline } from './sync-baseline.store';
+import type { SyncDirection } from './sync.types';
+
+const message = (text: string): ChatMessage => ({ id: `id-${text}`, role: 'model', content: text });
+const version = (lastActiveAt: number, ...texts: string[]): Book => buildBook('X', { lastActiveAt, messages: texts.map(message) });
+
+/** What a sync did to a Book both sides hold. */
+type Outcome =
+    | 'nothing' | 'matched' | 'uploaded' | 'downloaded' | 'downloaded, own version kept' | 'cloud version kept, uploaded' | 'copied' | 'copied here only' | 'left'
+    /** Nothing moved; this device's own version is recorded as the last matched. */
+    | 'own assumed';
+
+interface Row {
+    readonly situation: string;
+    readonly here: Book;
+    readonly cloud: Book;
+    readonly outcomes: Readonly<Record<SyncDirection, Outcome>>;
+}
+
+const outcomes = (twoWay: Outcome, pullOnly: Outcome, pushOnly: Outcome): Row['outcomes'] => (
+    { 'two-way': twoWay, 'pull-only': pullOnly, 'push-only': pushOnly }
+);
+
+const DIRECTIONS: readonly SyncDirection[] = ['two-way', 'pull-only', 'push-only'];
+const cells = (rows: readonly Row[]) => rows.flatMap(row => DIRECTIONS.map(direction => [row.situation, direction, row.outcomes[direction], row] as const));
+
+describe('SyncReconciler over a Book both sides hold', () => {
+    let world: SyncWorld;
+    let device: SyncDevice;
+    let cloud: FakeBlobStore;
+
+    beforeEach(() => {
+        for (const method of ['log', 'warn', 'error'] as const) vi.spyOn(console, method).mockImplementation(() => undefined);
+        world = new SyncWorld();
+        device = world.device('A');
+        cloud = world.cloud;
+    });
+
+    afterEach(() => vi.restoreAllMocks());
+
+    async function expectOutcome(outcome: Outcome, { here, cloud: there }: Row, known: BookBaseline | undefined, direction: SyncDirection): Promise<void> {
+        device.put(here);
+        cloud.putBook(there);
+        if (known) device.setBaseline('X', known);
+
+        const report = await device.runSync(direction);
+
+        const taken = { local: there.lastActiveAt, remote: there.lastActiveAt };
+        const sent = { local: here.lastActiveAt, remote: here.lastActiveAt };
+        const state = {
+            here: device.texts('X'), cloud: textsOf(cloud.book('X')!), copies: device.copies().map(textsOf),
+            copiesInCloud: cloud.books().filter(b => b.id !== 'X').map(textsOf), kept: device.everKept.map(k => [k.side, textsOf(k.book)]), baseline: device.baseline('X'),
+        };
+        const unmoved = { here: textsOf(here), cloud: textsOf(there), copies: [], copiesInCloud: [], kept: [], baseline: known };
+        expect(report.errors).toEqual([]);
+        expect(state).toEqual({
+            'nothing': unmoved,
+            'left': unmoved,
+            'matched': { ...unmoved, baseline: taken },
+            'own assumed': { ...unmoved, baseline: sent },
+            'uploaded': { ...unmoved, cloud: textsOf(here), baseline: sent },
+            'cloud version kept, uploaded': { ...unmoved, cloud: textsOf(here), kept: [['remote', textsOf(there)]], baseline: sent },
+            'downloaded': { ...unmoved, here: textsOf(there), baseline: taken },
+            'downloaded, own version kept': { ...unmoved, here: textsOf(there), kept: [['local', textsOf(here)]], baseline: taken },
+            'copied': { ...unmoved, here: textsOf(there), copies: [textsOf(here)], copiesInCloud: [textsOf(here)], baseline: taken },
+            'copied here only': { ...unmoved, here: textsOf(there), copies: [textsOf(here)], baseline: taken },
+        }[outcome]);
+        expect(report.conflicts.map(c => c.outcome)).toEqual(outcome === 'left' ? ['left'] : outcome.startsWith('copied') ? ['kept'] : []);
+        expect(world.lost([...textsOf(here), ...textsOf(there)])).toEqual([]);
+    }
+
+    describe('with a baseline, whatever the clocks say', () => {
+        const known: BookBaseline = { local: 500, remote: 300 };
+        const rows: Row[] = [
+            { situation: 'same time', here: version(700, 'a'), cloud: version(700, 'a'), outcomes: outcomes('matched', 'matched', 'matched') },
+            { situation: 'neither changed', here: version(500, 'a', 'b'), cloud: version(300, 'a'), outcomes: outcomes('nothing', 'nothing', 'nothing') },
+            ...[100, 900].flatMap((time): Row[] => [
+                { situation: `only this device changed, at ${time}`, here: version(time, 'a', 'b'), cloud: version(300, 'a'), outcomes: outcomes('uploaded', 'nothing', 'uploaded') },
+                {
+                    situation: `only the cloud changed, at ${time}, and has all of this device's`,
+                    here: version(500, 'a'), cloud: version(time, 'a', 'c'), outcomes: outcomes('downloaded', 'downloaded', 'nothing'),
+                },
+                {
+                    situation: `only the cloud changed, at ${time}, and lacks a part`,
+                    here: version(500, 'a', 'b'), cloud: version(time, 'a', 'c'), outcomes: outcomes('downloaded, own version kept', 'downloaded, own version kept', 'nothing'),
+                },
+            ]),
+            ...[[600, 900], [900, 600]].flatMap(([mine, theirs]): Row[] => [
+                { situation: `both changed, at ${mine} and ${theirs}, this one has all`, here: version(mine, 'a', 'c', 'b'), cloud: version(theirs, 'a', 'c'), outcomes: outcomes('uploaded', 'nothing', 'uploaded') },
+                { situation: `both changed, at ${mine} and ${theirs}, the cloud has all`, here: version(mine, 'a'), cloud: version(theirs, 'a', 'c'), outcomes: outcomes('downloaded', 'downloaded', 'nothing') },
+                { situation: `both changed, at ${mine} and ${theirs}, neither has all`, here: version(mine, 'a', 'b'), cloud: version(theirs, 'a', 'c'), outcomes: outcomes('copied', 'copied here only', 'left') },
+            ]),
+        ];
+
+        it.each(cells(rows))('%s, %s: %s', async (_situation, direction, outcome, row) => {
+            await expectOutcome(outcome, row, known, direction);
+        });
+    });
+
+    describe('without a baseline', () => {
+        const rows: Row[] = [
+            { situation: 'same time', here: version(700, 'a'), cloud: version(700, 'a'), outcomes: outcomes('matched', 'matched', 'matched') },
+            { situation: 'this one has all and is newer', here: version(900, 'a', 'b'), cloud: version(600, 'a'), outcomes: outcomes('uploaded', 'nothing', 'uploaded') },
+            { situation: 'this one has all and is older', here: version(600, 'a', 'b'), cloud: version(900, 'a'), outcomes: outcomes('uploaded', 'nothing', 'own assumed') },
+            { situation: 'the cloud has all and is newer', here: version(600, 'a'), cloud: version(900, 'a', 'c'), outcomes: outcomes('downloaded', 'downloaded', 'own assumed') },
+            { situation: 'the cloud has all and is older', here: version(900, 'a'), cloud: version(600, 'a', 'c'), outcomes: outcomes('downloaded', 'downloaded', 'cloud version kept, uploaded') },
+            { situation: 'neither has all, this one newer', here: version(900, 'a', 'b'), cloud: version(600, 'a', 'c'), outcomes: outcomes('copied', 'copied here only', 'cloud version kept, uploaded') },
+            { situation: 'neither has all, the cloud newer', here: version(600, 'a', 'b'), cloud: version(900, 'a', 'c'), outcomes: outcomes('copied', 'copied here only', 'own assumed') },
+            { situation: 'both have the same content, this one newer', here: version(900, 'a'), cloud: version(600, 'a'), outcomes: outcomes('uploaded', 'downloaded', 'uploaded') },
+            { situation: 'both have the same content, the cloud newer', here: version(600, 'a'), cloud: version(900, 'a'), outcomes: outcomes('downloaded', 'downloaded', 'own assumed') },
+        ];
+
+        it.each(cells(rows))('%s, %s: %s', async (_situation, direction, outcome, row) => {
+            await expectOutcome(outcome, row, undefined, direction);
+        });
+    });
+
+    describe('a cloud version that cannot be used', () => {
+        const mine = version(900, 'a', 'b');
+        const theirs = version(600, 'a', 'c');
+
+        it.each(DIRECTIONS)('moves nothing and reports an error when it cannot be read, %s', async direction => {
+            device.put(mine);
+            cloud.putBook(theirs);
+            cloud.beforeRead = async () => { throw new Error('offline'); };
+
+            const report = await device.runSync(direction);
+
+            expect(report.errors).toEqual([{ resource: 'book', id: 'X', op: 'download', message: 'offline' }]);
+            expect(device.texts('X')).toEqual(['a', 'b']);
+            expect(textsOf(cloud.book('X')!)).toEqual(['a', 'c']);
+            expect([device.baseline('X'), device.books.size, device.kept.size]).toEqual([undefined, 1, 0]);
+        });
+
+        const damaged = { messages: [null as unknown as ChatMessage] };
+        it.each<[string, BookBaseline | undefined, Book, Book]>([
+            ['in the cloud is damaged and both sides changed', undefined, mine, { ...theirs, ...damaged }],
+            ['in the cloud is damaged and only the cloud changed', { local: 900, remote: 500 }, mine, { ...theirs, ...damaged }],
+            ['here is damaged', undefined, { ...mine, ...damaged }, theirs],
+        ])('moves nothing and reports an error when a message %s, and the other Books go on', async (_what, known, here, there) => {
+            device.put(here);
+            cloud.putBook(there);
+            cloud.putBook(buildBook('Y', { lastActiveAt: 5 }));
+            if (known) device.setBaseline('X', known);
+
+            const report = await device.runSync();
+
+            expect(report.errors).toMatchObject([{ resource: 'book', id: 'X', op: 'download' }]);
+            expect(device.book('X')).toEqual(here);
+            expect(cloud.book('X')).toEqual(there);
+            expect(device.books.has('Y')).toBe(true);
+            expect(device.kept.size).toBe(0);
+        });
+
+        it.each<[string, SyncDirection, BookBaseline | undefined, boolean]>([
+            ['is overwritten by an upload the cloud has not had', 'two-way', undefined, true],
+            ['is overwritten by an upload the cloud has not had', 'push-only', { local: 800, remote: 500 }, true],
+            ['is left alone and reported', 'pull-only', undefined, false],
+            ['is left alone and reported when only the cloud changed', 'two-way', { local: 900, remote: 500 }, false],
+        ])('that is not valid JSON %s, %s', async (_what, direction, known, overwritten) => {
+            device.put(mine);
+            cloud.putBook(theirs);
+            cloud.files.get('books/X.json')!.text = '{"id":';
+            if (known) device.setBaseline('X', known);
+
+            const report = await device.runSync(direction);
+
+            expect(report.errors).toHaveLength(overwritten ? 0 : 1);
+            expect(cloud.files.get('books/X.json')!.text === '{"id":').toBe(!overwritten);
+            expect(device.texts('X')).toEqual(['a', 'b']);
+            expect(device.kept.size).toBe(0);
+        });
+    });
+
+    describe('keeping a version', () => {
+        it('does not upload over a cloud version it could not keep', async () => {
+            device.put(version(900, 'a', 'b'));
+            cloud.putBook(version(600, 'a', 'c'));
+            vi.spyOn(device.kept, 'set').mockImplementation(() => { throw new Error('full'); });
+
+            const report = await device.runSync('push-only');
+
+            expect(report.errors).toEqual([{ resource: 'book', id: 'X', op: 'upload', message: 'full' }]);
+            expect(textsOf(cloud.book('X')!)).toEqual(['a', 'c']);
+        });
+
+        it('keeps one version once however often the upload replacing it fails', async () => {
+            device.put(version(900, 'a', 'b'));
+            cloud.putBook(version(600, 'a', 'c'));
+            cloud.beforeWrite = async () => { throw new Error('offline'); };
+
+            for (let i = 0; i < 5; i++) {
+                await device.runSync('push-only');
+                world.tick();
+            }
+
+            expect([...device.kept.values()].map(k => textsOf(k.book))).toEqual([['a', 'c']]);
+        });
+
+        it('still has a version kept 15 days before, when an upload first failed, once the upload replaces it', async () => {
+            device.put(version(900, 'a', 'b'));
+            cloud.putBook(version(600, 'a', 'c'));
+            cloud.beforeWrite = async () => { throw new Error('offline'); };
+            await device.runSync('push-only');
+            cloud.beforeWrite = null;
+            world.tick(15 * 24 * 60 * 60 * 1000);
+
+            await device.runSync('push-only');
+            // The sync does not wait for its clean-up of the kept versions.
+            await new Promise(resolve => setTimeout(resolve));
+
+            expect(textsOf(cloud.book('X')!)).toEqual(['a', 'b']);
+            expect([...device.kept.values()].map(k => textsOf(k.book))).toEqual([['a', 'c']]);
+        });
+
+        it('keeps what the download replaced after it replaced it, and reports a version it could not keep', async () => {
+            device.put(version(500, 'a', 'b'));
+            device.setBaseline('X', { local: 500, remote: 300 });
+            cloud.putBook(version(900, 'a', 'c'));
+            vi.spyOn(device.kept, 'set').mockImplementation(() => {
+                expect(device.texts('X')).toEqual(['a', 'c']);
+                throw new Error('full');
+            });
+
+            const report = await device.runSync();
+
+            expect(report).toMatchObject({ downloaded: 1, errors: [{ resource: 'book', id: 'X', op: 'download', message: 'full' }] });
+            expect(device.baseline('X')).toEqual({ local: 900, remote: 900 });
+        });
+    });
+
+    describe('a Book saved here during the sync', () => {
+        const saveDuringRead = () => {
+            cloud.beforeRead = async () => {
+                cloud.beforeRead = null;
+                await device.play('X', 'just now');
+            };
+        };
+
+        it('is not replaced by the download, and is judged again by the next sync', async () => {
+            device.put(version(500, 'a'));
+            device.setBaseline('X', { local: 500, remote: 300 });
+            cloud.putBook(version(900, 'a', 'c'));
+            saveDuringRead();
+
+            expect(await device.runSync()).toMatchObject({ downloaded: 0, errors: [], conflicts: [] });
+            expect(device.texts('X')).toEqual(['a', 'just now']);
+            expect(device.baseline('X')).toEqual({ local: 500, remote: 300 });
+
+            await device.runSync();
+            expect(device.texts('X')).toEqual(['a', 'c']);
+            expect(device.copies().map(textsOf)).toEqual([['a', 'just now']]);
+        });
+
+        it('is not moved into a copy of the version listed', async () => {
+            device.put(version(600, 'a', 'b'));
+            cloud.putBook(version(900, 'a', 'c'));
+            saveDuringRead();
+
+            expect(await device.runSync()).toMatchObject({ downloaded: 0, errors: [], conflicts: [] });
+            expect(device.texts('X')).toEqual(['a', 'b', 'just now']);
+
+            await device.runSync();
+            expect(device.copies().map(textsOf)).toEqual([['a', 'b', 'just now']]);
+        });
+
+        it('is not deleted by a tombstone', async () => {
+            device.put(version(500, 'a'));
+            device.setBaseline('X', { local: 500, remote: 500 });
+            cloud.files.set('tombstones/books/X/700', { text: '', meta: {}, modifiedAt: 700 });
+            const list = cloud.list.bind(cloud);
+            cloud.list = async prefix => {
+                if (prefix.startsWith('tombstones/books')) await device.play('X', 'just now');
+                return list(prefix);
+            };
+
+            await device.runSync();
+
+            expect(device.texts('X')).toEqual(['a', 'just now']);
+        });
+    });
+
+    describe('times that differ from the version\'s own', () => {
+        it('neither loops nor copies when the server cuts the listed time to whole seconds', async () => {
+            cloud.listedMeta = meta => (meta['last-active'] ? { 'last-active': String(Math.floor(Number(meta['last-active']) / 1000) * 1000) } : meta);
+            const other = world.device('B');
+            world.tick(123);
+            await device.create('X', ['a']);
+            const reports = [];
+            for (let i = 0; i < 4; i++) {
+                for (const d of [device, other]) reports.push(await d.runSync());
+                world.tick();
+            }
+
+            expect(reports.map(r => r.uploaded + r.downloaded)).toEqual([1, 1, 0, 0, 0, 0, 0, 0]);
+            world.tick(2_000);
+            await other.play('X', 'b');
+            await other.runSync();
+            await device.runSync();
+            expect(device.texts('X')).toEqual(['a', 'b', 'kb']);
+            expect([...device.copies(), ...other.copies(), ...device.everKept, ...other.everKept]).toEqual([]);
+        });
+
+        it('neither loops nor copies a Book whose time is 0, listed by the time the server received it', async () => {
+            const other = world.device('B');
+            device.put(version(0, 'a'));
+            for (let i = 0; i < 4; i++) for (const d of [device, other]) {
+                await d.runSync();
+                world.tick();
+            }
+            const { modifiedAt } = cloud.files.get('books/X.json')!;
+            for (const d of [device, other]) expect(await d.runSync()).toMatchObject({ uploaded: 0, downloaded: 0, errors: [], conflicts: [] });
+
+            expect(cloud.files.get('books/X.json')!.modifiedAt).toBe(modifiedAt);
+            expect([...device.copies(), ...other.copies(), ...device.everKept, ...other.everKept]).toEqual([]);
+        });
+
+        it('corrects a listed time that is off and records what it uploaded', async () => {
+            cloud.putBook(version(900, 'a'), 5_000);
+
+            await device.runSync();
+
+            expect(cloud.files.get('books/X.json')!.meta).toEqual({ 'last-active': '900' });
+            expect(device.baseline('X')).toEqual({ local: 900, remote: 900 });
+        });
+    });
+
+    describe('baselines', () => {
+        it('are stored after each Book: a Book already settled keeps its own when a later one fails', async () => {
+            device.put(buildBook('X', { lastActiveAt: 10 }));
+            device.put(buildBook('Y', { lastActiveAt: 20 }));
+            cloud.beforeWrite = async () => {
+                if (cloud.files.has('books/X.json')) throw new Error('offline');
+            };
+
+            await device.runSync();
+
+            expect([device.baseline('X'), device.baseline('Y')]).toEqual([{ local: 10, remote: 10 }, undefined]);
+        });
+
+        it('are forgotten for a Book on neither side, and kept for one only the cloud has', async () => {
+            device.setBaseline('gone', { local: 1, remote: 1 });
+            device.setBaseline('X', { local: 1, remote: 1 });
+            cloud.putBook(version(5, 'a'));
+
+            await device.runSync('push-only');
+
+            expect([device.baseline('gone'), device.baseline('X')]).toEqual([undefined, { local: 1, remote: 1 }]);
+        });
+    });
+});

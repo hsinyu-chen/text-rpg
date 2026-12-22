@@ -29,11 +29,11 @@ const STORED: Book = {
 
 interface Request {
     readonly store: string;
-    readonly op: 'get' | 'put';
+    readonly op: 'get' | 'put' | 'delete';
     readonly arg: unknown;
 }
 
-/** One Map store; a transaction applies its puts once it is done, and nothing when aborted. */
+/** One Map store; a transaction applies its writes once it is done, and nothing when aborted. */
 class FakeDb {
     readonly books = new Map<string, unknown>();
     readonly transactions: FakeTx[] = [];
@@ -74,6 +74,10 @@ class FakeTx {
                 if (this.mode === 'readonly') throw new Error('ReadOnlyError');
                 this.writes.push(() => this.db.books.set(key, value));
                 return request('put', { key, value }, () => key);
+            },
+            delete: (key: string) => {
+                this.writes.push(() => this.db.books.delete(key));
+                return request('delete', key, () => undefined);
             },
         };
     }
@@ -147,5 +151,43 @@ describe('BookRepository.update', () => {
         expect(db.transactions[0].aborted).toBe(true);
         expect(db.transactions[0].requests.map(r => r.op)).toEqual(['get']);
         expect(db.books.get('b1')).toBe(STORED);
+    });
+});
+
+describe('BookRepository.replaceKeepingCopy', () => {
+    const incoming = { ...STORED, name: 'From the cloud', lastActiveAt: 12, prompts: ['retired'] } as Book;
+    const copyOf = (read: Book): Book => ({ ...read, id: 'copy', name: 'Demo World (copy)' });
+    let db: FakeDb;
+    let repo: BookRepository;
+
+    beforeEach(() => {
+        db = new FakeDb();
+        TestBed.configureTestingModule({ providers: [{ provide: IdbBootstrap, useValue: { db: Promise.resolve(db) } }] });
+        repo = TestBed.inject(BookRepository);
+    });
+
+    it.each<[string, Book | null, Book | undefined, string]>([
+        ['puts the cleaned incoming Book under the id', incoming, { ...STORED, name: 'From the cloud', lastActiveAt: 12 }, 'put'],
+        ['leaves nothing under the id for a Book deleted elsewhere', null, undefined, 'delete'],
+    ])('stores the copy of the Book it read and %s, in one transaction', async (_what, replacement, under, op) => {
+        db.books.set('b1', STORED);
+
+        const copy = await repo.replaceKeepingCopy('b1', 9, replacement, copyOf);
+
+        expect(copy).toEqual({ ...STORED, id: 'copy', name: 'Demo World (copy)' });
+        expect(db.books.get('copy')).toEqual(copy);
+        expect(db.books.get('b1')).toEqual(under);
+        expect(db.transactions).toHaveLength(1);
+        expect(db.transactions[0].mode).toBe('readwrite');
+        expect(db.transactions[0].requests.map(r => r.op)).toEqual(['get', 'put', op]);
+    });
+
+    it.each([['at another version', 'b1', 8], ['gone', 'gone', 9]])('writes nothing and resolves null when the stored Book is %s', async (_case, id, expected) => {
+        db.books.set('b1', STORED);
+
+        await expect(repo.replaceKeepingCopy(id, expected, incoming, copyOf)).resolves.toBeNull();
+
+        expect(db.transactions[0].requests.map(r => r.op)).toEqual(['get']);
+        expect([...db.books]).toEqual([['b1', STORED]]);
     });
 });

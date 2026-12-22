@@ -17,6 +17,7 @@ import { SessionService } from '@app/core/services/session.service';
 import { BookRepository } from '@app/core/services/storage/book.repository';
 import { SyncBackendResolver } from '@app/core/services/sync/sync-backend-resolver.service';
 import { SyncService } from '@app/core/services/sync/sync.service';
+import type { SyncReport } from '@app/core/services/sync/sync.types';
 import { SyncTombstoneTracker } from '@app/core/services/sync/tombstone-tracker.service';
 import { BookListComponent } from './book-list.component';
 
@@ -43,7 +44,7 @@ const BOOK: Book = {
     },
 };
 
-function setup(syncBackends: Partial<SyncBackendResolver> = { activeBackendLabel: signal('S3-compatible') }) {
+function setup(syncBackends: Partial<SyncBackendResolver> = { activeBackendLabel: signal('S3-compatible') }, report?: SyncReport) {
     const session = {
         currentBookId: signal<string | null>(null),
         deleteBook: vi.fn<(id: string) => Promise<void>>(async () => undefined),
@@ -54,6 +55,7 @@ function setup(syncBackends: Partial<SyncBackendResolver> = { activeBackendLabel
         alert: vi.fn<(message: string, title?: string) => Promise<void>>(async () => undefined),
     };
     const tombstones = { track: vi.fn() };
+    const snackBar = { open: vi.fn() };
     const translate = (key: string, params?: Record<string, string | number>) => (params ? `${key} ${JSON.stringify(params)}` : key);
     TestBed.configureTestingModule({
         providers: [
@@ -69,15 +71,15 @@ function setup(syncBackends: Partial<SyncBackendResolver> = { activeBackendLabel
             { provide: GameStateService, useValue: {} },
             { provide: LLMProviderRegistryService, useValue: {} },
             { provide: MatDialog, useValue: {} },
-            { provide: LoadingService, useValue: {} },
-            { provide: MatSnackBar, useValue: {} },
-            { provide: SyncService, useValue: {} },
+            { provide: LoadingService, useValue: { show: vi.fn(), hide: vi.fn() } },
+            { provide: MatSnackBar, useValue: snackBar },
+            { provide: SyncService, useValue: { syncAll: async () => report } },
             { provide: SyncBackendResolver, useValue: syncBackends },
         ],
     });
     const component = TestBed.runInInjectionContext(() => new BookListComponent());
     const reload = vi.spyOn(component, 'loadBooks').mockResolvedValue(undefined);
-    return { component, session, dialog, tombstones, reload };
+    return { component, session, dialog, tombstones, snackBar, reload };
 }
 
 describe('BookListComponent — the sync source it names', () => {
@@ -112,5 +114,29 @@ describe('BookListComponent — deleting a Book', () => {
             expect(s.session.deleteBook).not.toHaveBeenCalled();
             expect(s.reload).not.toHaveBeenCalled();
         });
+    });
+});
+
+describe('BookListComponent — the result of a manual sync', () => {
+    const backends = { activeBackendLabel: signal('S3-compatible'), activeBackendId: signal('s3' as const), isReady: () => true };
+    const REPORT: SyncReport = { uploaded: 1, downloaded: 2, deleted: 0, errors: [], conflicts: [] };
+    const conflicts: SyncReport['conflicts'] = [{ bookId: 'b1', name: 'Act 1', outcome: 'kept', copy: { id: 'c1', name: 'Act 1 (copy)' } }];
+    const told = 'sync.conflicts.keptOne {"name":"Act 1","copy":"Act 1 (copy)"}';
+
+    it.each<[string, Partial<SyncReport>, RegExp, object]>([
+        ['closes by itself without conflicts', {}, /^sidebar\.bookList\.syncCompleteSummary/, { duration: 3000 }],
+        ['names the conflicts first and stays open with them', { conflicts }, /^sync\.conflicts\.keptOne .* sidebar\.bookList\.syncCompleteSummary/, { duration: 0 }],
+        [
+            'names them before the errors too', { conflicts, errors: [{ resource: 'book', id: 'b2', op: 'upload', message: 'offline' }] },
+            /^sync\.conflicts\.keptOne .* sidebar\.bookList\.syncErrorSample/, { panelClass: ['snackbar-error'] },
+        ],
+    ])('%s, in one message', async (_what, report, text, config) => {
+        vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const s = setup(backends as unknown as Partial<SyncBackendResolver>, { ...REPORT, ...report });
+
+        await s.component.syncAllToCloud();
+
+        expect(s.snackBar.open).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(text), 'ui.CLOSE', config);
+        if (report.conflicts) expect(s.snackBar.open.mock.calls[0][0]).toContain(told);
     });
 });

@@ -1,0 +1,567 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SyncWorld, textsOf, type DeviceOptions, type FakeBlobStore, type SyncDevice } from '../../testing/sync-devices';
+import type { SyncDirection } from './sync.types';
+
+/** Two devices and what was played on them. */
+interface Pair {
+    readonly world: SyncWorld;
+    readonly a: SyncDevice;
+    readonly b: SyncDevice;
+    readonly cloud: FakeBlobStore;
+}
+
+interface Sequence {
+    readonly name: string;
+    /** Of each device, as the current build. */
+    readonly options?: { readonly a?: DeviceOptions; readonly b?: DeviceOptions };
+    /** What the first version of the Book holds; `['first']` by default. */
+    readonly start?: readonly string[];
+    /** After both devices have the Book. */
+    run(pair: Pair): Promise<void>;
+    /** Every text that must still be somewhere. */
+    readonly texts: readonly string[];
+    /** Those a build that only compares times loses in the same sequence. */
+    readonly lostByOldBuilds: readonly string[];
+    /** What else holds at the end with the current build. */
+    check?(pair: Pair): void;
+}
+
+async function start({ options, start: texts = ['first'] }: Sequence, old: boolean): Promise<Pair> {
+    const world = new SyncWorld();
+    const [a, b] = (['a', 'b'] as const).map(name => world.device(name.toUpperCase(), old ? { ...options?.[name], old } : options?.[name]));
+    await a.create('X', texts);
+    for (const device of [a, b]) await device.runSync('two-way');
+    world.tick();
+    return { world, a, b, cloud: world.cloud };
+}
+
+/** `device` plays `text` in X and syncs. */
+async function turn({ world }: Pair, device: SyncDevice, text: string): Promise<void> {
+    await device.play('X', text);
+    await device.runSync();
+    world.tick();
+}
+
+const copiesOf = (...devices: SyncDevice[]) => devices.flatMap(d => d.copies().map(textsOf));
+const keptOf = (...devices: SyncDevice[]) => devices.flatMap(d => d.everKept.map(k => textsOf(k.book)));
+
+const SEQUENCES: readonly Sequence[] = [
+    {
+        name: 'S1: B plays on without having A\'s turn',
+        run: async p => { await turn(p, p.a, 'a2'); await turn(p, p.b, 'b2'); await p.a.runSync(); },
+        texts: ['first', 'a2', 'b2'], lostByOldBuilds: ['a2'],
+        check: ({ a, b }) => {
+            expect(b.texts('X')).toEqual(['first', 'a2', 'kb']);
+            expect(copiesOf(a, b)).toEqual([['first', 'b2', 'kb'], ['first', 'b2', 'kb']]);
+            expect(b.notices.map(n => n.outcome)).toEqual(['kept']);
+            expect(keptOf(a, b)).toEqual([]);
+        },
+    },
+    {
+        name: 'S2: A\'s newer version arrives over a turn B has not uploaded',
+        run: async p => { await p.b.play('X', 'b2'); p.world.tick(); await turn(p, p.a, 'a2'); await p.b.runSync(); await p.a.runSync(); },
+        texts: ['first', 'a2', 'b2'], lostByOldBuilds: ['b2'],
+        check: ({ a, b }) => expect([a.books.size, b.books.size]).toEqual([2, 2]),
+    },
+    {
+        name: 'S3: the cloud is emptied and A, without B\'s turn, fills it again',
+        run: async p => { await turn(p, p.b, 'b2'); p.cloud.files.clear(); await turn(p, p.a, 'a2'); await p.b.runSync(); },
+        texts: ['first', 'a2', 'b2'], lostByOldBuilds: ['b2'],
+        check: ({ b }) => expect(keptOf(b)).toEqual([['first', 'b2', 'kb']]),
+    },
+    {
+        name: 'S4: B moves to a cloud where A has gone another way',
+        run: async p => {
+            await turn(p, p.b, 'b2');
+            p.world.clouds.splice(0);
+            p.a.cloud = p.b.cloud = p.world.addCloud();
+            await turn(p, p.a, 'a2');
+            await p.b.runSync();
+        },
+        texts: ['first', 'a2', 'b2'], lostByOldBuilds: ['b2'],
+    },
+    {
+        name: 'S5: A uploads between B\'s listing and B\'s upload',
+        run: async p => {
+            await p.a.play('X', 'a2');
+            p.world.tick();
+            await p.b.play('X', 'b2');
+            p.cloud.beforeWrite = async () => { p.cloud.beforeWrite = null; await p.a.runSync(); };
+            await p.b.runSync();
+            await p.a.runSync();
+        },
+        texts: ['first', 'a2', 'b2'], lostByOldBuilds: ['a2'],
+        check: ({ a }) => expect(keptOf(a)).toEqual([['first', 'a2', 'kb']]),
+    },
+    {
+        name: 'S6: an old build on B uploads over A\'s turn',
+        options: { b: { old: true } },
+        run: async p => { await turn(p, p.a, 'a2'); await turn(p, p.b, 'b2'); await p.a.runSync(); },
+        texts: ['first', 'a2', 'b2'], lostByOldBuilds: ['a2'],
+        check: ({ a }) => expect(keptOf(a)).toEqual([['first', 'a2', 'kb']]),
+    },
+    {
+        name: 'S7: A only edits a file, B plays on without it',
+        run: async p => { await p.a.editFile('X', 'fact'); await p.a.runSync(); p.world.tick(); await turn(p, p.b, 'b2'); await p.a.runSync(); },
+        texts: ['first', 'fact', 'b2'], lostByOldBuilds: ['fact'],
+    },
+    {
+        name: 'S7b: A only edits a summary, B plays on without it',
+        run: async p => { await p.a.summarize('X', 'summary'); await p.a.runSync(); p.world.tick(); await turn(p, p.b, 'b2'); await p.a.runSync(); },
+        texts: ['first', 'summary', 'b2'], lostByOldBuilds: ['summary'],
+    },
+    {
+        name: 'S9: a pull-only B plays on, then A does',
+        options: { b: { direction: 'pull-only' } },
+        run: async p => { await turn(p, p.a, 'a2'); await turn(p, p.b, 'b2'); await turn(p, p.a, 'a3'); await p.b.runSync(); },
+        texts: ['first', 'a2', 'a3', 'b2'], lostByOldBuilds: ['b2'],
+        check: ({ b, cloud }) => {
+            expect(b.texts('X')).toEqual(['first', 'a2', 'a3', 'kb']);
+            expect(copiesOf(b)).toEqual([['first', 'b2', 'kb']]);
+            expect(cloud.books()).toHaveLength(1);
+        },
+    },
+    {
+        name: 'S10: a Book without messages opens by itself on B over a played version, two-way',
+        start: [],
+        run: async p => { await turn(p, p.a, 'played'); await turn(p, p.b, 'opening'); await p.a.runSync(); },
+        texts: ['played', 'opening'], lostByOldBuilds: ['played'],
+    },
+    {
+        name: 'S11: the same with a push-only B',
+        start: [],
+        options: { b: { direction: 'push-only' } },
+        run: async p => { await turn(p, p.a, 'played'); await turn(p, p.b, 'opening'); await p.a.runSync(); },
+        texts: ['played', 'opening'], lostByOldBuilds: ['played'],
+        check: ({ b, cloud }) => {
+            expect(textsOf(cloud.book('X')!)).toEqual(['played', 'kb']);
+            expect(b.texts('X')).toEqual(['opening', 'kb']);
+            expect(b.notices).toEqual([{ bookId: 'X', name: 'X', outcome: 'left' }]);
+        },
+    },
+    {
+        name: 'S12: the same with a pull-only B',
+        start: [],
+        options: { b: { direction: 'pull-only' } },
+        run: async p => { await turn(p, p.a, 'played'); await turn(p, p.b, 'opening'); },
+        texts: ['played', 'opening'], lostByOldBuilds: [],
+        check: ({ b }) => {
+            expect(b.texts('X')).toEqual(['played', 'kb']);
+            expect(copiesOf(b)).toEqual([['opening', 'kb']]);
+        },
+    },
+    {
+        name: 'S13: B deletes the Book while A has a turn not uploaded, older than the deletion',
+        run: async p => {
+            await p.a.play('X', 'a2');
+            p.world.tick();
+            await p.b.remove('X');
+            for (const device of [p.b, p.a, p.b, p.a]) await device.runSync();
+        },
+        texts: ['first', 'a2'], lostByOldBuilds: ['first', 'a2'],
+        check: ({ a, b, cloud }) => {
+            for (const device of [a, b]) {
+                expect(device.books.has('X')).toBe(false);
+                expect(copiesOf(device)).toEqual([['first', 'a2', 'kb']]);
+            }
+            expect(a.notices.map(n => n.outcome)).toEqual(['deleted']);
+            expect(cloud.book('X')).toBeUndefined();
+        },
+    },
+    {
+        name: 'S8: a push-only device plays on after its own uploads',
+        options: { a: { direction: 'push-only' } },
+        run: async p => { await turn(p, p.a, 'a2'); await turn(p, p.a, 'a3'); },
+        texts: ['first', 'a2', 'a3'], lostByOldBuilds: [],
+        check: ({ a, cloud }) => {
+            expect(textsOf(cloud.book('X')!)).toEqual(['first', 'a2', 'a3', 'kb']);
+            expect([a.notices, keptOf(a)]).toEqual([[], []]);
+        },
+    },
+    {
+        name: 'S18: B lost its data, downloads the Book again and plays on',
+        run: async p => {
+            p.b.books.clear();
+            for (const key of p.b.kv.keys()) p.b.kv.remove(key);
+            await p.b.runSync();
+            await turn(p, p.b, 'b2');
+            await p.a.runSync();
+        },
+        texts: ['first', 'b2'], lostByOldBuilds: [],
+        check: ({ a, b }) => {
+            expect(a.texts('X')).toEqual(['first', 'b2', 'kb']);
+            expect([...copiesOf(a, b), ...keptOf(a, b)]).toEqual([]);
+        },
+    },
+];
+
+describe('Books on several devices', () => {
+    beforeEach(() => {
+        for (const method of ['log', 'warn', 'error'] as const) vi.spyOn(console, method).mockImplementation(() => undefined);
+    });
+
+    afterEach(() => vi.restoreAllMocks());
+
+    describe.each(SEQUENCES.map(s => [s.name, s] as const))('%s', (_name, sequence) => {
+        it('loses nothing', async () => {
+            const pair = await start(sequence, false);
+
+            await sequence.run(pair);
+
+            expect(pair.world.lost(sequence.texts)).toEqual([]);
+            expect([...pair.a.errors, ...pair.b.errors]).toEqual([]);
+            sequence.check?.(pair);
+        });
+
+        it(`loses ${sequence.lostByOldBuilds.join(', ') || 'nothing'} where every build only compares times`, async () => {
+            const pair = await start(sequence, true);
+
+            await sequence.run(pair);
+
+            expect(pair.world.lost(sequence.texts)).toEqual(sequence.lostByOldBuilds);
+        });
+    });
+
+    describe('the open Book', () => {
+        it('goes on in the copy when both sides changed it, and the next turn goes there', async () => {
+            const p = await start(SEQUENCES[0], false);
+            await p.b.open('X');
+            await turn(p, p.a, 'a2');
+            await turn(p, p.b, 'b2');
+
+            const [copy] = p.b.copies();
+            expect(p.b.session.currentBookId()).toBe(copy.id);
+            expect(p.b.sync.remoteUpdateAvailable()).toBeNull();
+
+            await p.b.play(copy.id, 'b3');
+            for (const device of [p.b, p.a]) await device.runSync();
+            for (const device of [p.a, p.b]) {
+                expect(device.texts('X')).toEqual(['first', 'a2', 'kb']);
+                expect(device.texts(copy.id)).toEqual(['first', 'b2', 'b3', 'kb']);
+            }
+        });
+
+        it('goes on in the copy when it was deleted elsewhere with a turn not uploaded, no other Book opening', async () => {
+            const p = await start(SEQUENCES[0], false);
+            await p.a.create('other', ['elsewhere']);
+            await p.a.open('X');
+            await p.a.play('X', 'a2');
+            p.world.tick();
+            await p.b.remove('X');
+            await p.b.runSync();
+            await p.a.runSync();
+
+            expect(p.a.session.currentBookId()).toBe(p.a.copies()[0].id);
+            expect(p.a.books.has('X')).toBe(false);
+        });
+
+        it('is offered the cloud version when only the cloud changed, and gives way to another Book when deleted elsewhere', async () => {
+            const p = await start(SEQUENCES[0], false);
+            await p.a.create('other', ['elsewhere']);
+            await p.b.open('X');
+            await turn(p, p.a, 'a2');
+            await p.b.runSync();
+
+            expect(p.b.sync.remoteUpdateAvailable()).toMatchObject({ bookId: 'X' });
+            expect(p.b.session.currentBookId()).toBe('X');
+
+            await p.a.remove('X');
+            await p.a.runSync();
+            await p.b.runSync();
+            expect(p.b.session.currentBookId()).toBe('other');
+            expect(copiesOf(p.a, p.b)).toEqual([]);
+        });
+    });
+
+    describe('the first sync after an upgrade', () => {
+        it('keeps both versions of a Book changed on two old builds, and later ones settle on them', async () => {
+            const p = await start({ ...SEQUENCES[0], options: { a: { old: true }, b: { old: true } } }, false);
+            await turn(p, p.a, 'a2');
+            await p.b.play('X', 'b2');
+            for (const device of [p.a, p.b]) device.start();
+            for (const device of [p.b, p.a, p.b, p.a]) await device.runSync();
+
+            expect(p.world.lost(['first', 'a2', 'b2'])).toEqual([]);
+            for (const device of [p.a, p.b]) expect([device.texts('X'), copiesOf(device)]).toEqual([['first', 'a2', 'kb'], [['first', 'b2', 'kb']]]);
+        });
+
+        it('makes no copy of a Book that only went on, on either side', async () => {
+            const p = await start({ ...SEQUENCES[0], options: { a: { old: true }, b: { old: true } } }, false);
+            await turn(p, p.a, 'a2');
+            for (const device of [p.a, p.b]) device.start();
+            for (const device of [p.b, p.a]) await device.runSync();
+
+            expect([p.a.texts('X'), p.b.texts('X')]).toEqual([['first', 'a2', 'kb'], ['first', 'a2', 'kb']]);
+            expect([...copiesOf(p.a, p.b), ...keptOf(p.a, p.b)]).toEqual([]);
+        });
+
+        it('keeps the cloud version once on a push-only device whose last answer was regenerated, then uploads as before (S8b)', async () => {
+            const p = await start({ ...SEQUENCES[0], options: { a: { old: true, direction: 'push-only' } } }, false);
+            await p.a.regenerate('X', 'again');
+            await p.a.editFile('X', 'fact');
+            p.a.start();
+            await p.a.runSync();
+            p.world.tick();
+            await turn(p, p.a, 'a2');
+
+            expect(textsOf(p.cloud.book('X')!)).toEqual(['again', 'a2', 'kb', 'fact']);
+            expect(keptOf(p.a)).toEqual([['first', 'kb']]);
+            expect(p.a.notices).toEqual([]);
+        });
+
+        it('keeps the version of a Book deleted elsewhere', async () => {
+            const p = await start({ ...SEQUENCES[0], options: { a: { old: true } } }, false);
+            await p.a.play('X', 'a2');
+            p.a.start();
+            p.world.tick();
+            await p.b.remove('X');
+            await p.b.runSync();
+            await p.a.runSync();
+
+            expect(p.a.books.size).toBe(0);
+            expect(keptOf(p.a)).toEqual([['first', 'a2', 'kb']]);
+        });
+    });
+
+    describe('an app stopped after a write and before its baseline', () => {
+        it('goes on after an upload whose answer was lost, making no copy', async () => {
+            const p = await start({ ...SEQUENCES[0], options: { a: { direction: 'push-only' } } }, false);
+            await p.a.play('X', 'a2');
+            p.cloud.afterWrite = async () => { throw new Error('connection lost'); };
+            await p.a.runSync();
+            p.cloud.afterWrite = null;
+            p.world.tick();
+            for (const text of ['a3', 'a4']) await turn(p, p.a, text);
+
+            expect(textsOf(p.cloud.book('X')!)).toEqual(['first', 'a2', 'a3', 'a4', 'kb']);
+            expect([p.a.notices, p.a.copies(), p.a.everKept]).toEqual([[], [], []]);
+        });
+
+        it('takes the version it had downloaded for matched, and makes one copy of a conflict it had settled', async () => {
+            const p = await start(SEQUENCES[0], false);
+            await turn(p, p.a, 'a2');
+            p.b.kv.losesBaselines = true;
+            await p.b.runSync();
+            p.b.kv.losesBaselines = false;
+            expect(p.b.baseline('X')!.local).not.toBe(p.b.book('X').lastActiveAt);
+            await p.b.runSync();
+            expect(p.b.baseline('X')!.local).toBe(p.b.book('X').lastActiveAt);
+
+            await p.b.play('X', 'b3');
+            p.world.tick();
+            await turn(p, p.a, 'a3');
+            p.b.kv.losesBaselines = true;
+            await p.b.runSync();
+            p.b.kv.losesBaselines = false;
+            for (const device of [p.b, p.a, p.b]) await device.runSync();
+
+            expect(p.world.lost(['a2', 'a3', 'b3'])).toEqual([]);
+            expect(copiesOf(p.a)).toEqual([['first', 'a2', 'b3', 'kb']]);
+            expect(keptOf(p.a, p.b)).toEqual([]);
+        });
+    });
+
+    it('a conflict copy deleted elsewhere goes here too, unless this device played on in it', async () => {
+        for (const playedOn of [false, true]) {
+            const p = await start(SEQUENCES[0], false);
+            await turn(p, p.a, 'a2');
+            await turn(p, p.b, 'b2');
+            await p.a.runSync();
+            const [copy] = p.b.copies();
+            expect(p.b.baseline(copy.id)).toEqual({ local: copy.lastActiveAt, remote: copy.lastActiveAt });
+            if (playedOn) await p.b.play(copy.id, 'b3');
+            p.world.tick();
+            await p.a.remove(copy.id);
+            await p.a.runSync();
+            await p.b.runSync();
+
+            expect(p.b.books.has(copy.id)).toBe(false);
+            expect(copiesOf(p.b)).toEqual(playedOn ? [['first', 'b2', 'b3', 'kb']] : []);
+        }
+    });
+
+    describe('a Book deleted elsewhere whose version here matched the cloud once and is nowhere else', () => {
+        type Turns = (pair: Pair) => Promise<void>;
+        /** A uploads between B's listing and B's upload, which replaces A's. */
+        const raced: Turns = async p => {
+            await p.a.play('X', 'a2');
+            p.world.tick();
+            await p.b.play('X', 'b2');
+            p.cloud.beforeWrite = async () => { p.cloud.beforeWrite = null; await p.a.runSync(); };
+            await p.b.runSync();
+        };
+        const deletedBy = (name: 'a' | 'b'): Turns => async p => {
+            p.world.tick();
+            await p[name].remove('X');
+            await p[name].runSync();
+            p.world.tick();
+        };
+
+        it.each<[string, DeviceOptions, readonly Turns[], 'a' | 'b', readonly string[]]>([
+            ['P1: a push-only B uploads it again after the deletion', { direction: 'push-only' }, [
+                async p => { await p.b.play('X', 'b2'); }, deletedBy('a'), async p => { await p.b.runSync(); await p.b.runSync('two-way'); },
+            ], 'b', ['first', 'b2', 'kb']],
+            ['P2: a push-only B took its own version for the matched one after an upgrade', { direction: 'push-only', old: true }, [
+                async p => { await p.b.play('X', 'b2'); p.world.tick(); await turn(p, p.a, 'a2'); p.b.start(); await p.b.runSync(); },
+                deletedBy('a'), async p => { await p.b.runSync('two-way'); },
+            ], 'b', ['first', 'b2', 'kb']],
+            ['P3: B\'s upload replaced it unseen', {}, [raced, deletedBy('b'), async p => { await p.a.runSync(); }], 'a', ['first', 'a2', 'kb']],
+            ['P4: an old build replaced it', { old: true }, [
+                async p => { await turn(p, p.a, 'a2'); await turn(p, p.b, 'b2'); }, deletedBy('b'), async p => { await p.a.runSync(); },
+            ], 'a', ['first', 'a2', 'kb']],
+            ['P5: B filled an emptied cloud again', {}, [
+                async p => { await turn(p, p.a, 'a2'); p.cloud.files.clear(); await turn(p, p.b, 'b2'); }, deletedBy('b'), async p => { await p.a.runSync(); },
+            ], 'a', ['first', 'a2', 'kb']],
+        ])('stays among the kept versions. %s', async (_name, b, steps, holder, version) => {
+            const p = await start({ ...SEQUENCES[0], options: { b } }, false);
+
+            for (const step of steps) await step(p);
+
+            expect(p[holder].books.has('X')).toBe(false);
+            expect([...p[holder].kept.values()].map(k => textsOf(k.book))).toEqual([version]);
+        });
+    });
+
+    it('a pull-only conflict copy is uploaded by the first two-way sync', async () => {
+        const p = await start({ ...SEQUENCES[0], options: { b: { direction: 'pull-only' } } }, false);
+        await turn(p, p.a, 'a2');
+        await turn(p, p.b, 'b2');
+        expect(p.cloud.books()).toHaveLength(1);
+        await p.b.runSync('two-way');
+        expect(p.cloud.books().map(textsOf)).toEqual([['first', 'a2', 'kb'], ['first', 'b2', 'kb']]);
+    });
+
+    it('S17: a forced upload of an older version reaches a device that did not change the Book, which keeps its own', async () => {
+        const p = await start(SEQUENCES[0], false);
+        await turn(p, p.b, 'b2');
+        await p.a.act(() => p.a.sync.forcePushAll({ skipSnapshot: true }));
+        await p.b.runSync();
+
+        expect(p.b.texts('X')).toEqual(['first', 'kb']);
+        expect(keptOf(p.b)).toEqual([['first', 'b2', 'kb']]);
+        expect(p.a.baseline('X')).toEqual({ local: p.a.book('X').lastActiveAt, remote: p.a.book('X').lastActiveAt });
+    });
+
+    it('a forced download replaces the Book and its baseline', async () => {
+        const p = await start(SEQUENCES[0], false);
+        await turn(p, p.a, 'a2');
+        p.b.put({ ...p.b.book('X'), id: 'only here' });
+        p.b.setBaseline('only here', { local: 1, remote: 1 });
+        await p.b.play('X', 'b2');
+        await p.b.act(() => p.b.sync.forcePullAll({ skipSnapshot: true }));
+
+        const time = p.a.book('X').lastActiveAt;
+        expect(p.b.texts('X')).toEqual(['first', 'a2', 'kb']);
+        expect([p.b.baseline('X'), p.b.baseline('only here')]).toEqual([{ local: time, remote: time }, undefined]);
+    });
+
+    it.each([false, true])('S20: a Book handed back and forth between clocks 600 apart (old builds: %s) never forks', async old => {
+        const world = new SyncWorld();
+        const a = world.device('A', { skew: 600, old });
+        const b = world.device('B', { old });
+        await a.create('X', ['first']);
+        await a.runSync();
+        const texts: string[] = [];
+        for (let round = 0; round < 10; round++) for (const device of [b, a]) {
+            world.tick();
+            await device.runSync();
+            texts.push(`${device.name}${round}`);
+            await device.play('X', texts[texts.length - 1]);
+            world.tick();
+            await device.runSync();
+        }
+
+        expect(world.lost(texts)).toHaveLength(old ? 10 : 0);
+        if (!old) expect([...copiesOf(a, b), ...keptOf(a, b)]).toEqual([]);
+    });
+
+    it('S21: an answer regenerated elsewhere again and again makes no copies and fills only the kept versions\' own limit', async () => {
+        const p = await start(SEQUENCES[0], false);
+        for (let round = 0; round < 10; round++) {
+            await p.a.regenerate('X', `r${round}`);
+            await p.a.runSync();
+            await p.b.runSync();
+            p.world.tick();
+        }
+
+        expect([p.b.texts('X'), copiesOf(p.a, p.b), p.b.kept.size, p.a.kept.size]).toEqual([['r9', 'kb'], [], 3, 0]);
+    });
+
+    it('S22: a push-only and a two-way device that both play tell of the Book once, until a two-way sync keeps both', async () => {
+        const p = await start({ ...SEQUENCES[0], options: { a: { direction: 'push-only' } } }, false);
+        const texts = ['first'];
+        for (let round = 0; round < 10; round++) {
+            texts.push(`a${round}`, `b${round}`);
+            await turn(p, p.a, `a${round}`);
+            await p.b.runSync();
+            await turn(p, p.b, `b${round}`);
+        }
+        expect(p.world.lost(texts)).toEqual([]);
+        expect(p.a.notices).toEqual([{ bookId: 'X', name: 'X', outcome: 'left' }]);
+
+        await p.a.runSync('two-way');
+        await p.b.runSync();
+        expect(p.world.lost(texts)).toEqual([]);
+        expect(p.a.notices.map(n => n.outcome)).toEqual(['left', 'kept']);
+    });
+
+    it('an old build in between loses only what it alone had', async () => {
+        const p = await start({ ...SEQUENCES[0], options: { b: { old: true } } }, false);
+        await p.b.play('X', 'b2');
+        p.world.tick();
+        await turn(p, p.a, 'a2');
+        await p.b.runSync();
+        await turn(p, p.b, 'b3');
+        await p.a.runSync();
+
+        expect(p.world.lost(['first', 'a2', 'b2', 'b3'])).toEqual(['b2']);
+        expect(p.a.texts('X')).toEqual(['first', 'a2', 'b3', 'kb']);
+    });
+
+    describe('sequences drawn at random, the open Book of each device among them', () => {
+        /** Repeatable numbers in [0, 1). */
+        function numbers(seed: number): () => number {
+            let state = seed;
+            return () => {
+                state = (Math.imul(state, 1_103_515_245) + 12_345) & 0x7fffffff;
+                return state / 0x80000000;
+            };
+        }
+
+        const MIXED: readonly SyncDirection[] = ['two-way', 'pull-only', 'push-only'];
+        it.each<[string, readonly DeviceOptions[]]>([
+            ['two-way', [{}, {}, {}]],
+            ['two-way, clocks apart', [{ skew: 101 }, {}, { skew: -103 }]],
+            ['each its own direction', MIXED.map(direction => ({ direction }))],
+        ])('lose nothing: %s', async (_name, options) => {
+            for (let seed = 1; seed <= 25; seed++) {
+                const next = numbers(seed);
+                const world = new SyncWorld();
+                const devices = options.map((o, i) => world.device(`D${i}`, o));
+                await devices[0].create('X', ['first']);
+                for (const device of devices) await device.runSync('two-way');
+                const alive = new Set(['first']);
+                for (let step = 0; step < 30; step++) {
+                    world.tick(5);
+                    const device = devices[Math.floor(next() * devices.length)];
+                    const ids = [...device.books.keys()];
+                    const id = ids[Math.floor(next() * ids.length)];
+                    const what = next();
+                    const text = `t${step}`;
+                    if (what < 0.4) {
+                        await device.play(id, text);
+                        alive.add(text);
+                    } else if (what < 0.5) {
+                        await device.editFile(id, text);
+                        alive.add(text);
+                    } else if (what < 0.55) {
+                        await device.open(id);
+                    } else {
+                        await device.runSync();
+                    }
+                    expect([seed, step, world.lost(alive)]).toEqual([seed, step, []]);
+                }
+            }
+        });
+    });
+});

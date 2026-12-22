@@ -55,4 +55,34 @@ describe('IdbStore', () => {
             expect([...rows()]).toEqual([['k', { v: 1 }]]);
         });
     });
+
+    describe('deleteIf', () => {
+        it('deletes the row in the transaction it read it in, and resolves it', async () => {
+            await expect(store.deleteIf('k', row => row.v === 1)).resolves.toEqual({ v: 1 });
+
+            expect(rows().size).toBe(0);
+            expect(db.transactions).toHaveLength(1);
+            expect(db.transactions[0].mode).toBe('readwrite');
+            expect(db.transactions[0].requests.map(r => r.op)).toEqual(['get', 'delete']);
+        });
+
+        it('deletes nothing without a row, or when it does not match', async () => {
+            const matches = vi.fn(() => false);
+
+            await expect(store.deleteIf('gone', matches)).resolves.toBeUndefined();
+            expect(matches).not.toHaveBeenCalled();
+            await expect(store.deleteIf('k', matches)).resolves.toBeUndefined();
+
+            expect([...rows()]).toEqual([['k', { v: 1 }]]);
+        });
+
+        it('aborts and rejects with the error matches throws', async () => {
+            const failure = new Error('bad row');
+
+            await expect(store.deleteIf('k', () => { throw failure; })).rejects.toBe(failure);
+
+            expect(db.transactions[0].aborted).toBe(true);
+            expect(rows().size).toBe(1);
+        });
+    });
 });

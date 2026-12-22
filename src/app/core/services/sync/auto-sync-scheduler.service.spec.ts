@@ -13,6 +13,7 @@ import { BookBackupService } from './book-backup.service';
 import { PromptCloudSyncService } from './prompt-cloud-sync.service';
 import { SnapshotService } from './snapshot.service';
 import { SYNC_BACKENDS } from './sync-backends.providers';
+import { SyncConflictResolver } from './sync-conflict-resolver.service';
 import { SyncReconciler } from './sync-reconciler.service';
 import { SyncService } from './sync.service';
 import type { SyncBackend, SyncBackendId, SyncDirection } from './sync.types';
@@ -76,13 +77,14 @@ describe('AutoSyncScheduler and SyncService', () => {
                     provide: SyncReconciler,
                     useValue: {
                         reconcileAll: (to: SyncBackend, direction: SyncDirection) => reach(`${to.id} ${direction}`, {
-                            totals: { uploaded: 0, downloaded: 0, deleted: 0, errors: [] },
-                            downloadedBookIds: new Set(), deletedBookIds: new Set(),
+                            totals: { uploaded: 0, downloaded: 0, deleted: 0, errors: [], conflicts: [] },
+                            downloadedBookIds: new Set(), deletedBookIds: new Set(), conflicts: [],
                         }),
                         forcePushAll: (to: SyncBackend) => reach(`${to.id} force push`, { errors: [] }),
                         forcePullAll: (to: SyncBackend) => reach(`${to.id} force pull`, { report: { errors: [] }, activeBookGone: false, activeBookOverwritten: false }),
                     },
                 },
+                { provide: SyncConflictResolver, useValue: { resolve: async () => undefined } },
                 { provide: SessionService, useValue: { lastSavedAt: signal(0), currentBookId: signal(null) } },
                 { provide: BookRepository, useValue: {} },
                 { provide: CollectionService, useValue: { load: vi.fn(async () => undefined) } },
@@ -291,7 +293,7 @@ describe('AutoSyncScheduler and SyncService', () => {
 
             release();
 
-            await expect(manual).resolves.toEqual({ uploaded: 0, downloaded: 0, deleted: 0, errors: [] });
+            await expect(manual).resolves.toEqual({ uploaded: 0, downloaded: 0, deleted: 0, errors: [], conflicts: [] });
             await settle();
             expect(runs).toEqual(['file push-only']);
         });
@@ -306,7 +308,7 @@ describe('AutoSyncScheduler and SyncService', () => {
 
             release();
 
-            await expect(manual).resolves.toEqual({ uploaded: 0, downloaded: 0, deleted: 0, errors: [] });
+            await expect(manual).resolves.toEqual({ uploaded: 0, downloaded: 0, deleted: 0, errors: [], conflicts: [] });
             expect(runs).toEqual(['file push-only', 'file two-way']);
         });
 
@@ -322,7 +324,7 @@ describe('AutoSyncScheduler and SyncService', () => {
 
             release();
 
-            await expect(manual).resolves.toEqual({ uploaded: 0, downloaded: 0, deleted: 0, errors: [] });
+            await expect(manual).resolves.toEqual({ uploaded: 0, downloaded: 0, deleted: 0, errors: [], conflicts: [] });
             expect(runs).toEqual(['file two-way', 's3 two-way']);
         });
     });
@@ -340,7 +342,7 @@ describe('AutoSyncScheduler and SyncService', () => {
 
         release();
 
-        await expect(manual).resolves.toEqual({ uploaded: 0, downloaded: 0, deleted: 0, errors: [] });
+        await expect(manual).resolves.toEqual({ uploaded: 0, downloaded: 0, deleted: 0, errors: [], conflicts: [] });
         expect(runs).toEqual([first, 'file two-way']);
     });
 

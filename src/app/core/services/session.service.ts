@@ -552,8 +552,7 @@ export class SessionService {
 
     /** Saves `session` as a new Book next to the stored one, makes it the current Book and tells the user. */
     private async keepAsCopy(session: Book, stored: Book | undefined): Promise<void> {
-        const name = await this.bookCopy.uniqueName(this.i18n.translate('ui.CONFLICT_COPY_NAME', { name: session.name }), session.collectionId);
-        const copy = this.bookCopy.asCopy(session, name);
+        const copy = this.bookCopy.asCopy(session, await this.conflictCopyName(session));
         console.warn(`[SessionService] Book ${session.id} is newer than this session; keeping the session as Book ${copy.id}.`);
         await this.books.save(copy);
         this.currentBookId.set(copy.id);
@@ -564,6 +563,39 @@ export class SessionService {
             this.i18n.translate('ui.CLOSE'),
             { duration: 0 },
         );
+    }
+
+    /**
+     * Keeps the version of a Book on this device next to what the cloud has, once every earlier switch and save
+     * has settled: in one transaction, while the stored Book is still at `expectedLocal`, stores it as a new Book
+     * named as a conflict copy and `incoming`, or nothing for a Book deleted elsewhere (`null`), under `bookId`.
+     * A session on that stored version goes on in the copy, nothing reloaded, and keeps its server cache; any
+     * other copy names no server cache. Resolves the copy, or `null`, writing nothing, when the stored Book is
+     * gone or at another version.
+     */
+    keepBothVersions(bookId: string, expectedLocal: number, incoming: Book | null): Promise<Book | null> {
+        return this.serial(async () => {
+            const stored = await this.books.get(bookId);
+            if (!stored) return null;
+            const name = await this.conflictCopyName(stored);
+            // Only the queue moves the session, so this holds from the transaction to the move.
+            const sessionMovesOnto = this.currentBookId() === bookId && this.basis === expectedLocal;
+            const copy = await this.books.replaceKeepingCopy(
+                bookId, expectedLocal, incoming, read => this.bookCopy.asCopy(sessionMovesOnto ? read : withoutServerCache(read), name),
+            );
+            if (!copy) return null;
+            console.warn(`[SessionService] Book ${bookId} changed here and in the cloud; this device's version is kept as Book ${copy.id}.`);
+            if (sessionMovesOnto) {
+                this.currentBookId.set(copy.id);
+                this.basis = copy.lastActiveAt;
+            }
+            return copy;
+        });
+    }
+
+    /** A name for a conflict copy of `book` that no other Book in its folder has. */
+    private conflictCopyName(book: Book): Promise<string> {
+        return this.bookCopy.uniqueName(this.i18n.translate('ui.CONFLICT_COPY_NAME', { name: book.name }), book.collectionId || ROOT_COLLECTION_ID);
     }
 
     /**

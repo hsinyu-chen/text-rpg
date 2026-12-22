@@ -113,6 +113,9 @@ export function abortOnThrow<T>(tx: { abort(): void }, step: () => T): T {
     }
 }
 
+/** What {@link IdbStore.update} did: the row as written, or the stored one it left alone. */
+export type RowUpdate<V> = { written: V } | { written: null; stored: V | undefined };
+
 /**
  * Generic per-store CRUD helper. Each repository constructs one against the
  * IdbBootstrap handle for its own object store; the type parameters carry the
@@ -148,9 +151,45 @@ export class IdbStore<V> {
         await (db.put as (s: StoreName, v: unknown, k: string) => Promise<IDBValidKey>)(this.storeName, value, key);
     }
 
+    /**
+     * One read-write transaction: reads `key`, hands the row to `change` and writes what `change` returns;
+     * `null` leaves the store as it is. `change` runs synchronously inside the transaction; when it throws,
+     * nothing is written and its error is the one reported.
+     */
+    async update(key: string, change: (stored: V | undefined) => V | null): Promise<RowUpdate<V>> {
+        const db = await this.dbPromise;
+        // IndexedDB runs overlapping read-write transactions on one store one after the other, across tabs too.
+        const tx = db.transaction(this.storeName, 'readwrite');
+        return settled(tx, (async (): Promise<RowUpdate<V>> => {
+            const store = tx.objectStore(this.storeName);
+            const stored = await store.get(key) as V | undefined;
+            const next = abortOnThrow(tx, () => change(stored));
+            if (next === null) return { written: null, stored };
+            await (store.put as (v: unknown, k: string) => Promise<IDBValidKey>)(next, key);
+            return { written: next };
+        })());
+    }
+
     async delete(key: string): Promise<void> {
         const db = await this.dbPromise;
         await db.delete(this.storeName, key);
+    }
+
+    /**
+     * One read-write transaction: deletes `key` when `matches` holds for its row and resolves that row;
+     * `undefined`, deleting nothing, without a row or when `matches` is false. `matches` runs as `change`
+     * does in {@link update}.
+     */
+    async deleteIf(key: string, matches: (stored: V) => boolean): Promise<V | undefined> {
+        const db = await this.dbPromise;
+        const tx = db.transaction(this.storeName, 'readwrite');
+        return settled(tx, (async (): Promise<V | undefined> => {
+            const store = tx.objectStore(this.storeName);
+            const stored = await store.get(key) as V | undefined;
+            if (stored === undefined || !abortOnThrow(tx, () => matches(stored))) return undefined;
+            await store.delete(key);
+            return stored;
+        })());
     }
 
     async clear(): Promise<void> {

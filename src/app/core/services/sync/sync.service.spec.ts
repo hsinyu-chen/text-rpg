@@ -12,19 +12,25 @@ import { BookBackupService } from './book-backup.service';
 import { PromptCloudSyncService } from './prompt-cloud-sync.service';
 import { SnapshotService } from './snapshot.service';
 import { SyncBackendResolver } from './sync-backend-resolver.service';
-import { SyncReconciler } from './sync-reconciler.service';
+import { SyncBaselineStore, type SyncBaseline } from './sync-baseline.store';
+import { SyncConflictResolver } from './sync-conflict-resolver.service';
+import { SyncReconciler, type BookConflict } from './sync-reconciler.service';
 import { SyncService } from './sync.service';
-import type { SyncDirection } from './sync.types';
+import type { SyncBackend, SyncConflict, SyncDirection, SyncReport } from './sync.types';
 
-function reconciled(downloaded: string[]) {
-    return { totals: {}, downloadedBookIds: new Set(downloaded), deletedBookIds: new Set() };
+const EMPTY_REPORT: SyncReport = { uploaded: 0, downloaded: 0, deleted: 0, errors: [], conflicts: [] };
+const CONFLICT: BookConflict = { id: 'b1', name: 'Act 1', local: 1, cloud: null };
+
+function reconciled(downloaded: string[], conflicts: BookConflict[] = []) {
+    return { totals: { ...EMPTY_REPORT, conflicts: [] }, downloadedBookIds: new Set(downloaded), deletedBookIds: new Set(), conflicts };
 }
 
 describe('SyncService and the current Book', () => {
     const session = { currentBookId: signal<string | null>('b1'), loadBook: vi.fn(async () => undefined), unloadCurrentSession: vi.fn() };
     const books = { get: vi.fn(async () => ({ lastActiveAt: 7 })), list: vi.fn(async () => []) };
-    const reconciler = { reconcileAll: vi.fn(), forcePullAll: vi.fn() };
-    const backend = { authenticate: vi.fn(async () => undefined) };
+    const reconciler = { reconcileAll: vi.fn(), forcePushAll: vi.fn(), forcePullAll: vi.fn() };
+    const resolver = { resolve: vi.fn<SyncConflictResolver['resolve']>() };
+    const backend = { id: 's3', authenticate: vi.fn(async () => undefined) };
     const activeDirection = vi.fn<() => SyncDirection | null>();
     const bookBackups = { prune: vi.fn<() => Promise<void>>() };
     let sync: SyncService;
@@ -34,12 +40,14 @@ describe('SyncService and the current Book', () => {
         session.currentBookId.set('b1');
         activeDirection.mockReturnValue('two-way');
         bookBackups.prune.mockResolvedValue(undefined);
+        resolver.resolve.mockResolvedValue(undefined);
         reconciler.reconcileAll.mockResolvedValue(reconciled(['b1']));
         TestBed.configureTestingModule({
             providers: [
                 { provide: SessionService, useValue: session },
                 { provide: BookRepository, useValue: books },
                 { provide: SyncReconciler, useValue: reconciler },
+                { provide: SyncConflictResolver, useValue: resolver },
                 { provide: CollectionService, useValue: { load: vi.fn(async () => undefined) } },
                 { provide: GameStateService, useValue: { status: signal('idle') } },
                 { provide: PromptCloudSyncService, useValue: { registerBackendResolver: vi.fn() } },
@@ -73,7 +81,7 @@ describe('SyncService and the current Book', () => {
 
         await sync.bootSync();
 
-        expect(reconciler.reconcileAll).toHaveBeenCalledExactlyOnceWith(backend, direction);
+        expect(reconciler.reconcileAll).toHaveBeenCalledExactlyOnceWith(backend, direction, expect.anything());
     });
 
     it('runs no boot sync while no automatic sync may run', async () => {
@@ -120,7 +128,7 @@ describe('SyncService and the current Book', () => {
 
         await expect(sync.syncAll()).rejects.toThrow('offline');
 
-        await expect(sync.syncAll()).resolves.toEqual({});
+        await expect(sync.syncAll()).resolves.toEqual(EMPTY_REPORT);
     });
 
     it('drops the kept versions beyond their limits once a sync has reconciled', async () => {
@@ -137,8 +145,8 @@ describe('SyncService and the current Book', () => {
         vi.spyOn(console, 'warn').mockImplementation(() => undefined);
         bookBackups.prune.mockImplementation(prune);
 
-        await expect(sync.syncAll()).resolves.toEqual({});
-        await expect(sync.syncAll()).resolves.toEqual({});
+        await expect(sync.syncAll()).resolves.toEqual(EMPTY_REPORT);
+        await expect(sync.syncAll()).resolves.toEqual(EMPTY_REPORT);
     });
 
     it('reloads a current Book a force pull overwrote without saving the session', async () => {
@@ -146,7 +154,73 @@ describe('SyncService and the current Book', () => {
 
         await sync.forcePullAll({ skipSnapshot: true });
 
-        expect(reconciler.forcePullAll).toHaveBeenCalledWith(expect.anything(), 'b1');
+        expect(reconciler.forcePullAll).toHaveBeenCalledWith(expect.anything(), 'b1', expect.anything());
         expect(session.loadBook).toHaveBeenCalledExactlyOnceWith('b1', false);
+    });
+
+    it.each<[string, () => Promise<unknown>, () => SyncBaseline]>([
+        ['a sync', () => sync.syncAll(), () => reconciler.reconcileAll.mock.calls[0][2]],
+        ['a force push', () => sync.forcePushAll({ skipSnapshot: true }), () => reconciler.forcePushAll.mock.calls[0][1]],
+        ['a force pull', () => sync.forcePullAll({ skipSnapshot: true }), () => reconciler.forcePullAll.mock.calls[0][2]],
+    ])('hands %s the baselines of the source it runs on', async (_what, run, baselineOf) => {
+        reconciler.forcePullAll.mockResolvedValue({ report: {}, activeBookGone: false, activeBookOverwritten: false });
+
+        await run();
+        baselineOf().set('b1', { local: 1, remote: 2 });
+
+        expect(TestBed.inject(SyncBaselineStore).open('s3').get('b1')).toEqual({ local: 1, remote: 2 });
+        expect(TestBed.inject(SyncBaselineStore).open('file').get('b1')).toBeUndefined();
+    });
+
+    describe('conflicts', () => {
+        const left: SyncConflict = { bookId: 'b1', name: 'Act 1', outcome: 'left' };
+        const kept: SyncConflict = { bookId: 'b1', name: 'Act 1', outcome: 'kept', copy: { id: 'c1', name: 'Act 1 (copy)' } };
+
+        const settleAs = (...conflicts: SyncConflict[]) => {
+            reconciler.reconcileAll.mockImplementation(async () => reconciled([], [CONFLICT]));
+            resolver.resolve.mockImplementation(async (_backend, _direction, _conflicts, _baseline, report) => { report.conflicts.push(...conflicts); });
+        };
+
+        it('are settled before the open Book is looked at, on the baselines of the sync', async () => {
+            reconciler.reconcileAll.mockResolvedValue(reconciled(['copy'], [CONFLICT]));
+            resolver.resolve.mockImplementation(async () => { session.currentBookId.set('copy'); });
+
+            await sync.syncAll('pull-only');
+
+            expect(resolver.resolve).toHaveBeenCalledExactlyOnceWith(
+                backend as unknown as SyncBackend, 'pull-only', [CONFLICT], reconciler.reconcileAll.mock.calls[0][2], EMPTY_REPORT,
+            );
+            expect(sync.remoteUpdateAvailable()).toMatchObject({ bookId: 'copy' });
+        });
+
+        it('of an automatic sync are put out for a notice, those of a manual one only into its report', async () => {
+            settleAs(kept);
+
+            await expect(sync.syncAll()).resolves.toMatchObject({ conflicts: [kept] });
+            expect(sync.autoSyncConflicts()).toEqual([]);
+
+            await sync.bootSync();
+            expect(sync.autoSyncConflicts()).toEqual([kept]);
+        });
+
+        it('left by push-only syncs name each Book once, whichever sync met it first', async () => {
+            const other: SyncConflict = { ...left, bookId: 'b2' };
+            settleAs(left);
+            await sync.bootSync();
+            const told = sync.autoSyncConflicts();
+            expect(told).toEqual([left]);
+
+            await sync.bootSync();
+            expect(sync.autoSyncConflicts()).toBe(told);
+
+            settleAs(left, other);
+            await expect(sync.syncAll('push-only')).resolves.toMatchObject({ conflicts: [other] });
+        });
+
+        it('that kept a copy are told of every time', async () => {
+            settleAs(kept);
+
+            for (let i = 0; i < 2; i++) await expect(sync.syncAll()).resolves.toMatchObject({ conflicts: [kept] });
+        });
     });
 });
