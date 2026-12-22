@@ -37,8 +37,9 @@ export class BookBackupService {
 
     /**
      * Keeps `book` as the version on `side` that a sync replaces or deletes now, then drops the versions beyond the limits;
-     * rejects only when the version is not stored. Of versions of one Book that contain one another only the one with the
-     * most stays, counting from the last time any of them was kept, so a version met again and again takes one place.
+     * rejects, changing nothing, only when it cannot be stored. Of versions of one Book that contain one another only the
+     * one with the most stays, counting from the last time any of them was kept, so a version met again and again takes one
+     * place.
      */
     async keep(book: Book, side: BookBackupSide): Promise<void> {
         const earlier = (await this.backups.keys()).filter(key => parseBookBackupKey(key)?.bookId === book.id);
@@ -46,25 +47,28 @@ export class BookBackupService {
         // back or one sync keeps two in the same millisecond.
         const replacedAt = Math.max(Date.now(), ...earlier.map(key => (parseBookBackupKey(key)?.replacedAt ?? 0) + 1));
         const added: BookBackup = { bookId: book.id, name: book.name, replacedAt, side, book };
-        await this.backups.put(added);
+        const kept = await this.read(earlier);
+        const holds = (a: BookBackup, b: BookBackup) => holdsAllOf(cleanBookForSync(a.book), cleanBookForSync(b.book));
+        const most = (kept ?? []).reduce((held, { backup }) => (backup && holds(backup, held) && !holds(held, backup) ? backup : held), added);
+        // The only write: `added` stored first would, once storing `most` failed, take a place that a later prune takes from `most`.
+        await this.backups.put({ ...most, replacedAt });
+        if (!kept) return;
         try {
-            await this.dropContained(added, earlier);
+            for (const { key, backup } of kept) if (backup && holds(most, backup)) await this.backups.delete(key);
             await this.prune();
         } catch (e) {
             console.error('[BookBackupService] Dropping the versions beyond the limits failed', e);
         }
     }
 
-    /**
-     * Puts the version under `earlier` that has all of `added` and more, if any, in the place of `added`, then drops each
-     * one under `earlier` that the version there now has all of.
-     */
-    private async dropContained(added: BookBackup, earlier: readonly string[]): Promise<void> {
-        const kept = await Promise.all(earlier.map(async key => ({ key, backup: await this.backups.get(key) })));
-        const holds = (a: BookBackup, b: BookBackup) => holdsAllOf(cleanBookForSync(a.book), cleanBookForSync(b.book));
-        const most = kept.reduce((held, { backup }) => (backup && holds(backup, held) && !holds(held, backup) ? backup : held), added);
-        if (most !== added) await this.backups.put({ ...most, replacedAt: added.replacedAt });
-        for (const { key, backup } of kept) if (backup && holds(most, backup)) await this.backups.delete(key);
+    /** The versions under `keys`; `null` when one cannot be read, which must not stop a new one from being kept. */
+    private async read(keys: readonly string[]): Promise<{ key: string; backup: BookBackup | undefined }[] | null> {
+        try {
+            return await Promise.all(keys.map(async key => ({ key, backup: await this.backups.get(key) })));
+        } catch (e) {
+            console.error('[BookBackupService] Reading the versions kept before failed, none is dropped', e);
+            return null;
+        }
     }
 
     /** Every kept version within the limits, newest first; those beyond them are dropped, as no sync may have run for long. */

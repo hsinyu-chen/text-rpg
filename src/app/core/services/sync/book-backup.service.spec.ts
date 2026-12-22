@@ -178,16 +178,32 @@ describe('BookBackupService', () => {
             expect(Object.values(saidBy())).toEqual(['a,b,unsent']);
         });
 
-        it('all stay when the one with the most could not be stored anew', async () => {
-            seed('b1', NOW - 1, saying('a', 'b'));
+        it('all stay, also through a later clean-up, when the one with the most cannot be stored anew, which rejects', async () => {
+            for (const [age, ...texts] of [[30, 'a', 'b'], [20, 'c'], [10, 'd']] as const) seed('b1', NOW - age, saying(...texts));
             vi.spyOn(console, 'error').mockImplementation(() => undefined);
             const repository = TestBed.inject(BookBackupRepository);
             const put = repository.put.bind(repository);
-            vi.spyOn(repository, 'put').mockImplementationOnce(put).mockRejectedValueOnce(new Error('full'));
+            vi.spyOn(repository, 'put').mockImplementation(async backup => {
+                if (backup.book.messages.length === 2) throw new Error('full');
+                await put(backup);
+            });
+
+            const outcome = await service.keep(saying('a'), 'local').then(() => 'kept', (e: Error) => e.message);
+            await service.prune();
+
+            expect(saidBy()).toEqual({ [`b1|${NOW - 30}`]: 'a,b', [`b1|${NOW - 20}`]: 'c', [`b1|${NOW - 10}`]: 'd' });
+            expect(outcome).toBe('full');
+        });
+
+        it('all stay beside the new one when one kept before cannot be read', async () => {
+            for (const age of [30, 20, 10]) seed('b1', NOW - age, saying('a'));
+            const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+            vi.spyOn(TestBed.inject(BookBackupRepository), 'get').mockRejectedValueOnce(new Error('unreadable'));
 
             await expect(service.keep(saying('a'), 'local')).resolves.toBeUndefined();
 
-            expect(saidBy()).toEqual({ [`b1|${NOW - 1}`]: 'a,b', [`b1|${NOW}`]: 'a' });
+            expect(keys()).toEqual([`b1|${NOW - 10}`, `b1|${NOW - 20}`, `b1|${NOW - 30}`, `b1|${NOW}`].sort());
+            expect(error).toHaveBeenCalledOnce();
         });
     });
 
