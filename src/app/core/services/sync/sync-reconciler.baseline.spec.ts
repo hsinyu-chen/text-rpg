@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Book, ChatMessage } from '../../models/types';
 import { SyncWorld, buildBook, textsOf, type FakeBlobStore, type SyncDevice } from '../../testing/sync-devices';
-import type { BookBaseline } from './sync-baseline.store';
+import { UNJUDGED_REMOTE, type BookBaseline } from './sync-baseline.store';
 import type { SyncDirection } from './sync.types';
 
 const message = (text: string): ChatMessage => ({ id: `id-${text}`, role: 'model', content: text });
@@ -10,7 +10,7 @@ const version = (lastActiveAt: number, ...texts: string[]): Book => buildBook('X
 /** What a sync did to a Book both sides hold. */
 type Outcome =
     | 'nothing' | 'matched' | 'uploaded' | 'downloaded' | 'downloaded, own version kept' | 'cloud version kept, uploaded' | 'copied' | 'copied here only' | 'left'
-    /** Nothing moved; this device's own version is recorded as the last matched. */
+    /** Nothing moved; this device's own version is recorded, the cloud's as not judged. */
     | 'own assumed';
 
 interface Row {
@@ -77,7 +77,7 @@ describe('SyncReconciler over a Book both sides hold', () => {
             'nothing': unmoved,
             'left': unmoved,
             'matched': { ...unmoved, baseline: taken },
-            'own assumed': { ...unmoved, baseline: sent },
+            'own assumed': { ...unmoved, baseline: { local: here.lastActiveAt, remote: UNJUDGED_REMOTE } },
             'uploaded': { ...unmoved, cloud: textsOf(here), baseline: sent },
             'cloud version kept, uploaded': { ...unmoved, cloud: textsOf(here), kept: [['remote', textsOf(there)]], baseline: sent },
             'downloaded': { ...unmoved, here: textsOf(there), baseline: taken },
@@ -135,6 +135,35 @@ describe('SyncReconciler over a Book both sides hold', () => {
         });
     });
 
+    describe('after a push-only sync that found a newer version in the cloud and had no baseline', () => {
+        const rows: Row[] = [
+            { situation: 'this one has more', here: version(600, 'a', 'b'), cloud: version(900, 'a'), outcomes: outcomes('uploaded', 'nothing', 'nothing') },
+            { situation: 'each lacks something', here: version(600, 'a', 'b'), cloud: version(900, 'a', 'c'), outcomes: outcomes('copied', 'copied here only', 'nothing') },
+            { situation: 'the cloud has more', here: version(600, 'a'), cloud: version(900, 'a', 'c'), outcomes: outcomes('downloaded', 'downloaded', 'nothing') },
+        ];
+
+        it.each(cells(rows))('%s, %s: %s', async (_situation, direction, outcome, row) => {
+            device.put(row.here);
+            cloud.putBook(row.cloud);
+            await device.runSync('push-only');
+            world.tick();
+
+            await expectOutcome(outcome, row, device.baseline('X'), direction);
+        });
+
+        it('spares the cloud version from a deletion made here', async () => {
+            device.put(version(600, 'a', 'b'));
+            cloud.putBook(version(900, 'a', 'c'));
+            await device.runSync('push-only');
+            world.tick();
+            await device.remove('X');
+
+            await device.runSync();
+
+            expect([device.texts('X'), textsOf(cloud.book('X')!), device.pending.read('book')]).toEqual([['a', 'c'], ['a', 'c'], []]);
+        });
+    });
+
     describe('a cloud version that cannot be used', () => {
         const mine = version(900, 'a', 'b');
         const theirs = version(600, 'a', 'c');
@@ -177,6 +206,7 @@ describe('SyncReconciler over a Book both sides hold', () => {
             ['is overwritten by an upload the cloud has not had', 'push-only', { local: 800, remote: 500 }, true],
             ['is left alone and reported', 'pull-only', undefined, false],
             ['is left alone and reported when only the cloud changed', 'two-way', { local: 900, remote: 500 }, false],
+            ['is left alone and reported when a push-only sync has not judged it', 'two-way', { local: 900, remote: UNJUDGED_REMOTE }, false],
         ])('that is not valid JSON %s, %s', async (_what, direction, known, overwritten) => {
             device.put(mine);
             cloud.putBook(theirs);

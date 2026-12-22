@@ -11,7 +11,7 @@ import { BookBackupService } from './book-backup.service';
 import { hasDamagedPart, holdsAllOf } from './book-containment';
 import { BookPair, deletionTime, judgeTimes, judgeVersions } from './book-direction';
 import { cleanBookForSync } from './clean.util';
-import { UNSEEN_REMOTE, type SyncBaseline } from './sync-baseline.store';
+import { UNJUDGED_REMOTE, UNSEEN_REMOTE, type SyncBaseline } from './sync-baseline.store';
 
 /** A Book whose version on this device must be kept as a copy, as the sync listed it. */
 export interface BookConflict {
@@ -534,7 +534,7 @@ export class SyncReconciler {
             case 'none':
                 return;
             case 'assumeOwn':
-                round.baseline.set(id, { local: pair.local, remote: pair.local });
+                round.baseline.set(id, { local: pair.local, remote: UNJUDGED_REMOTE });
                 return;
             case 'upload':
                 log('changed here → upload');

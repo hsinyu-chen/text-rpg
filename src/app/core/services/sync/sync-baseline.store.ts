@@ -14,6 +14,12 @@ export interface BookBaseline {
  */
 export const UNSEEN_REMOTE = -1;
 
+/**
+ * A `remote` that no cloud lists, for a Book a push-only sync found newer in the cloud without a baseline: the two
+ * versions were never matched, so an unchanged one here is no reason to take the cloud's.
+ */
+export const UNJUDGED_REMOTE = -2;
+
 /** One sync's baselines: read once when opened, each change stored at once. */
 export interface SyncBaseline {
     get(bookId: string): BookBaseline | undefined;
