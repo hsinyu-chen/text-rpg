@@ -107,9 +107,12 @@
     padding: 0 !important;
     margin-left: var(--space-4);
     border-left: 2px solid var(--surface-border-faint);
+    // Material fixes a two-line row at 64px, which cuts off the date under a long name.
+    --mat-list-list-item-two-line-container-height: auto;
 
     mat-list-item {
         padding-inline-start: var(--space-4) !important;
+        padding-bottom: var(--space-4);
     }
 }
 .empty-collection {
@@ -125,13 +128,8 @@
 }
 .book-title {
     font-weight: 500;
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    overflow-wrap: anywhere;
     white-space: normal;
-    line-height: 1.2;
 }
 .book-meta {
     font-size: 0.8em;
