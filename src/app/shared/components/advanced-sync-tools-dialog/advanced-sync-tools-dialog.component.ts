@@ -56,6 +56,8 @@ export class AdvancedSyncToolsDialogComponent {
     selectedTab = 0;
     snapshots = signal<SnapshotMeta[]>([]);
     loadingList = signal(false);
+    /** Why the last listing failed; the tab shows it, as a snackbar would replace the result of the operation before it. */
+    readonly snapshotsError = signal<string | null>(null);
     busy = signal(false);
     // computed() would imply reactivity, but getDeviceId() reads localStorage
     // once and never changes within a session — a plain field is the right shape.
@@ -102,11 +104,10 @@ export class AdvancedSyncToolsDialogComponent {
             const list = await this.snapshotService.listSnapshots();
             list.sort((a, b) => b.createdAt - a.createdAt);
             this.snapshots.set(list);
+            this.snapshotsError.set(null);
         } catch (e) {
             console.error('[AdvancedSyncTools] listSnapshots failed', e);
-            this.snackBar.open(this.t('failedListSnapshots') + this.errMsg(e), this.i18n.translate('ui.CLOSE'), {
-                panelClass: ['snackbar-error']
-            });
+            this.snapshotsError.set(this.errMsg(e));
         } finally {
             this.loadingList.set(false);
         }

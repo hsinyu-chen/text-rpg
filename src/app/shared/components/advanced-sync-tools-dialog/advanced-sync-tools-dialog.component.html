@@ -60,14 +60,14 @@
             <mat-icon>add_a_photo</mat-icon>
             {{ 'dialog.createSnapshot' | translate }}
           </button>
-          <button mat-stroked-button
-              [disabled]="busy()"
+          <button mat-stroked-button class="snapshots-refresh"
+              [disabled]="busy() || loadingList()"
               (click)="refreshSnapshots()">
             <mat-icon>refresh</mat-icon>
             {{ 'dialog.refresh' | translate }}
           </button>
           <span class="spacer"></span>
-          @if (!loadingList()) {
+          @if (!loadingList() && snapshotsError() === null) {
             <span class="snapshot-count">
               {{ 'dialog.snapshotCount' | translate: { count: snapshots().length } }}
             </span>
@@ -78,6 +78,11 @@
           <div class="loading-row">
             <mat-spinner diameter="24"></mat-spinner>
             <span>{{ 'dialog.loadingSnapshots' | translate }}</span>
+          </div>
+        } @else if (snapshotsError() !== null) {
+          <div class="warn-box" role="alert">
+            <mat-icon>error_outline</mat-icon>
+            <div>{{ 'dialog.failedListSnapshots' | translate }}{{ snapshotsError() }}</div>
           </div>
         } @else if (snapshots().length === 0) {
           <div class="empty-list">

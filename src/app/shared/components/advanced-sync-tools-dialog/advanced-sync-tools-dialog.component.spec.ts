@@ -18,6 +18,7 @@ import type { SnapshotMeta, SyncError } from '@app/core/services/sync/sync.types
 import { InMemoryKVStore } from '@app/core/testing/in-memory-kv-store';
 import { AdvancedSyncToolsDialogComponent } from './advanced-sync-tools-dialog.component';
 
+const SNAPSHOTS_TAB = 1;
 const BACKUPS_TAB = 2;
 
 const ENTRIES: BookBackupEntry[] = [
@@ -35,6 +36,7 @@ describe('AdvancedSyncToolsDialogComponent', () => {
         forcePullAll: vi.fn<SyncService['forcePullAll']>(),
         restoreSnapshot: vi.fn<SyncService['restoreSnapshot']>(),
     };
+    const listSnapshots = vi.fn<SnapshotService['listSnapshots']>();
     const confirm = vi.fn<DialogService['confirm']>();
     const snackBar = { open: vi.fn() };
     let overlay: HTMLElement;
@@ -42,12 +44,13 @@ describe('AdvancedSyncToolsDialogComponent', () => {
     beforeEach(() => {
         vi.resetAllMocks();
         backups.list.mockResolvedValue(ENTRIES);
+        listSnapshots.mockResolvedValue([]);
         backups.remove.mockResolvedValue(undefined);
         TestBed.configureTestingModule({
             providers: [
                 { provide: MATERIAL_ANIMATIONS, useValue: { animationsDisabled: true } },
                 { provide: KVStore, useValue: new InMemoryKVStore({ app_interface_language: 'en', sync_backend: 'file' }) },
-                { provide: SnapshotService, useValue: { getDeviceId: () => 'device-1', listSnapshots: async () => [] } },
+                { provide: SnapshotService, useValue: { getDeviceId: () => 'device-1', listSnapshots } },
                 { provide: BookBackupService, useValue: backups },
                 { provide: SyncService, useValue: sync },
                 { provide: SYNC_BACKENDS, useValue: { id: 'file', label: 'Local Folder', supportsBackgroundSync: true }, multi: true },
@@ -107,8 +110,11 @@ describe('AdvancedSyncToolsDialogComponent', () => {
         it('tells of the Books it left as an error, with what it did', async () => {
             const errors: SyncError[] = [{ resource: 'book', id: 'b1', op: 'download', message: 'full' }];
             sync[method].mockResolvedValue({ downloaded: 2, deletedLocal: 1, errors });
+            const dialog = await open();
+            // A later message would replace this one.
+            listSnapshots.mockRejectedValue(new Error('offline'));
 
-            await run(await open());
+            await run(dialog);
 
             expect(snackBar.open).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(failed), expect.any(String), { panelClass: ['snackbar-error'] });
             expect(snackBar.open.mock.calls[0][0]).toContain('Downloaded: 2, Removed local: 1.');
@@ -132,6 +138,42 @@ describe('AdvancedSyncToolsDialogComponent', () => {
         await open();
 
         expect(overlay.querySelector('.backend-tag')!.textContent!.trim()).toBe('Local Folder');
+    });
+
+    it('tells of a list of snapshots that fails in their tab, not that there is none, and lists them on the next try', async () => {
+        vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        listSnapshots.mockRejectedValueOnce(new Error('offline'));
+
+        await open(SNAPSHOTS_TAB);
+
+        expect(overlay.querySelector('[role="alert"]')!.textContent).toContain('Failed to list snapshots: offline');
+        expect(overlay.textContent).not.toContain('No snapshots yet.');
+        expect(overlay.textContent).not.toContain('0 snapshot(s)');
+        expect(snackBar.open).not.toHaveBeenCalled();
+
+        listSnapshots.mockResolvedValue([SNAPSHOT]);
+        overlay.querySelector<HTMLButtonElement>('.snapshots-refresh')!.click();
+        await settle();
+        expect(overlay.querySelector('[role="alert"]')).toBeNull();
+        expect(overlay.textContent).toContain('1 snapshot(s)');
+    });
+
+    it('lists the snapshots that loaded after an earlier list failed, though both were asked for by then', async () => {
+        vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        let fail!: (e: Error) => void;
+        listSnapshots.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+        const dialog = await open(SNAPSHOTS_TAB);
+        listSnapshots.mockImplementation(async () => {
+            fail(new Error('offline'));
+            await new Promise(resolve => setTimeout(resolve, 0));
+            return [SNAPSHOT];
+        });
+
+        await dialog.refreshSnapshots();
+        await settle();
+
+        expect(overlay.querySelector('[role="alert"]')).toBeNull();
+        expect(overlay.textContent).toContain('1 snapshot(s)');
     });
 
     describe('the versions replaced by sync', () => {
