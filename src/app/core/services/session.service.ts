@@ -727,6 +727,8 @@ export class SessionService {
             console.error('[SessionService] Clearing the session stores after a failed load failed', e);
         }
         this.resetSession();
+        // A turn sent before does not end the status it set, as its session is gone.
+        this.state.status.set('idle');
         this.snackBar.open(
             this.i18n.translate('ui.BOOK_LOAD_FAILED'),
             this.i18n.translate('ui.CLOSE'),
@@ -1111,9 +1113,14 @@ export class SessionService {
         throw new Error(this.i18n.translate('ui.FILE_WRITE_SESSION_CHANGED'));
     }
 
-    /** The current session, for a {@link loadFiles} that must not run on a session opened after it. */
+    /** The current session, for work that must not go on in a session opened after it. */
     mark(): SessionMark {
         return { generation: this.generation };
+    }
+
+    /** Whether `session` is still the current one. */
+    isCurrent(session: SessionMark): boolean {
+        return this.generation === session.generation;
     }
 
     /**
@@ -1150,7 +1157,7 @@ export class SessionService {
             }
         }
         return this.serial(async () => {
-            if (mark && mark.generation !== this.generation) {
+            if (mark && !this.isCurrent(mark)) {
                 this.snackBar.open(
                     this.i18n.translate('ui.FOLDER_LOAD_SESSION_CHANGED'),
                     this.i18n.translate('ui.CLOSE'),

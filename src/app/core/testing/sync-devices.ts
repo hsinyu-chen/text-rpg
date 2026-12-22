@@ -1,4 +1,4 @@
-import { EnvironmentInjector, Injectable, createEnvironmentInjector, inject, signal } from '@angular/core';
+import { EnvironmentInjector, Injectable, createEnvironmentInjector, inject, signal, type Provider } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { MatSnackBar } from '@angular/material/snack-bar';
 import { vi } from 'vitest';
@@ -375,6 +375,10 @@ export class SyncDevice {
     get session(): SessionService { return this.injector.get(SessionService); }
     get sync(): SyncService { return this.injector.get(SyncService); }
     get pending(): SyncTombstoneTracker { return this.injector.get(SyncTombstoneTracker); }
+    status(): string { return this.injector.get(GameStateService).status(); }
+
+    /** More services of the app running now, over the ones here. */
+    extend(providers: readonly Provider[]): EnvironmentInjector { return createEnvironmentInjector([...providers], this.injector); }
 
     baseline(bookId: string): BookBaseline | undefined {
         return this.injector.get(SyncBaselineStore).open('s3').get(bookId);
@@ -492,6 +496,12 @@ function sessionMemory() {
         kbCacheHash: signal<string | null>(null),
         lastTurnUsage: signal<unknown>(null),
         lastTurnCost: signal(0),
+        pendingActAdvance: signal(false),
+        hasHunkValidationError: signal(false),
+        hasStatsYaml: signal(false),
+        activeProfileCompat: signal('current'),
+        systemInstructionCache: signal(''),
+        currentKbHash: signal(''),
         isContextInjected: false,
     };
 }

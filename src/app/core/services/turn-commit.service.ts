@@ -3,7 +3,7 @@ import { Injectable, inject } from '@angular/core';
 import { CostService } from './cost.service';
 import { GameStateService } from './game-state.service';
 import { ChatHistoryService } from './chat-history.service';
-import { SessionService } from './session.service';
+import { SessionService, type SessionMark } from './session.service';
 import { LLMProviderRegistryService } from './llm-provider-registry.service';
 import { StreamProcessResult } from './stream-processor.service';
 
@@ -16,6 +16,8 @@ import { STORY_INTENTS } from '../constants/game-intents';
  * that needs to read it; the engine also fills it.
  */
 export interface TurnContext {
+    /** The session it was sent in; nothing of the turn is written into another one. */
+    session: SessionMark;
     userText: string;
     options?: RunTurnOptions;
     currentIntent: string;
@@ -189,7 +191,7 @@ export class TurnCommitService {
         };
     }
 
-    /** Phase 8: usage stats + token totals + cost + book save + status='idle'. */
+    /** Phase 8: usage stats + token totals + cost + book save. */
     async recordUsageAndPersist(result: StreamProcessResult): Promise<void> {
         // Robust calculation: prompt may be total or fresh-only depending on provider/timings.
         const turnUsage = result.turnUsage;
@@ -225,7 +227,6 @@ export class TurnCommitService {
 - Turn Cost: $${turnCost.toFixed(5)}`);
 
         await this.session.saveCurrentSessionToBook();
-        this.state.status.set('idle');
     }
 
     /**

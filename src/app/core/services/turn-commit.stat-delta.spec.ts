@@ -57,6 +57,7 @@ async function commitAndCapture(result: StreamProcessResult): Promise<ChatMessag
     const svc = runInInjectionContext(injector, () => new TurnCommitService());
 
     const turn: TurnContext = {
+        session: { generation: 1 },
         userText: 'go',
         currentIntent: GAME_INTENTS.ACTION,
         forceFullContext: false,

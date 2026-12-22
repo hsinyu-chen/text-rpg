@@ -843,6 +843,15 @@ describe('SessionService', () => {
             expect(state.status()).toBe('idle');
         });
 
+        it('ends the status of a turn sent without a current Book when the Book to load is gone', async () => {
+            vi.spyOn(console, 'error').mockImplementation(() => undefined);
+            state.status.set('generating');
+
+            await expect(service.loadBook('gone')).rejects.toThrow('Book gone not found!');
+
+            expect(state.status()).toBe('idle');
+        });
+
         describe('when restoring the messages fails', () => {
             const failure = new Error('QuotaExceededError');
             let original: Book;

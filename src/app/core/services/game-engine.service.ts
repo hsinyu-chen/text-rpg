@@ -5,7 +5,7 @@ import { MatSnackBar } from '@angular/material/snack-bar';
 import { GameStateService } from './game-state.service';
 import { ChatHistoryService } from './chat-history.service';
 import { CacheManagerService } from './cache-manager.service';
-import { SessionService, type FileLoadOutcome, type FileSource } from './session.service';
+import { SessionService, type FileLoadOutcome, type FileSource, type SessionMark } from './session.service';
 import { ContextBuilderService, BuildContext } from './context-builder.service';
 import { ConfigService } from './config.service';
 import { AppConfigStore, AppConfigShape } from './app-config-store';
@@ -42,7 +42,7 @@ interface ComposedRequest {
     providerConfig: LLMProviderConfig;
     cachedContentName: string | undefined;
     systemInstruction: string;
-    abortSignal: AbortSignal;
+    abort: AbortController;
 }
 
 /**
@@ -97,6 +97,7 @@ export class GameEngineService {
      *   3 composeRequest → 4 executeTurn → 5 surfaceFinishReason →
      *   6 commitService.applyCorrection → 7 commitService.commitModelMessage →
      *   8 commitService.recordUsageAndPersist → tail: auto-resend microtask
+     * Once another session is loaded, whatever loaded it, the turn writes nothing more.
      */
     async sendMessage(userText: string, options?: RunTurnOptions): Promise<void> {
         // Re-entrancy guard: if we're already streaming a turn, dropping
@@ -127,6 +128,7 @@ export class GameEngineService {
         }
         console.log('[GameEngine] sendMessage received with intent:', options?.intent);
         if (!this.validateRunTurnArgs(userText, options)) return;
+        const session = this.session.mark();
 
         // Placed before any state mutation, so a declined gate is a clean no-op.
         if (!(await this.passStatsYamlSyntaxGate(options?.isHidden))) return;
@@ -136,17 +138,21 @@ export class GameEngineService {
         // (no user message pushed yet), so a decline is a clean no-op.
         if (!(await this.passStatsTwoCallGate(options?.intent || GAME_INTENTS.ACTION))) return;
 
-        const turn = await this.startTurn(userText, options);
-        if (!(await this.prepareCacheOrAbort(turn))) return;
+        const turn = await this.startTurn(session, userText, options);
+        if (!turn || !(await this.prepareCacheOrAbort(turn))) return;
 
         try {
             const req = this.composeRequest(turn);
             const result = await this.executeTurn(req, turn);
+            if (this.isReplaced(session)) return;
             this.surfaceFinishReason(result);
 
             const correction = this.commitService.applyCorrection(result);
             await this.commitService.commitModelMessage(turn, result, correction);
+            if (this.isReplaced(session)) return;
             await this.commitService.recordUsageAndPersist(result);
+            if (this.isReplaced(session)) return;
+            this.state.status.set('idle');
             this.currentAbortController = null;
 
             const resend = this.commitService.buildAutoResendPayload(turn, result, correction);
@@ -171,6 +177,7 @@ export class GameEngineService {
                 });
             }
         } catch (e: unknown) {
+            if (this.isReplaced(session)) return;
             // Every failure here leaves an error message in place of the turn's reply, so no turn happened.
             await this.handleTurnError(e, { bumpTimestamp: false });
         }
@@ -294,9 +301,17 @@ export class GameEngineService {
         ));
     }
 
-    /** Phase 1: legacy-fork autoswitch + push the user message + flip status to generating. */
-    private async startTurn(userText: string, options?: RunTurnOptions): Promise<TurnContext> {
+    /** Whether another session was loaded since `session` was marked, logging that a turn sent in it ends there. */
+    private isReplaced(session: SessionMark): boolean {
+        if (this.session.isCurrent(session)) return false;
+        console.warn('[GameEngine] The session was replaced during the turn; nothing more of the turn is written.');
+        return true;
+    }
+
+    /** Phase 1: legacy-fork autoswitch + push the user message + flip status to generating; `null` once `session` was replaced. */
+    private async startTurn(session: SessionMark, userText: string, options?: RunTurnOptions): Promise<TurnContext | null> {
         const switchedFromLegacy = await this.autoSwitchIfLegacyProfile();
+        if (this.isReplaced(session)) return null;
         const userMsgId = crypto.randomUUID();
         const modelMsgId = crypto.randomUUID();
         const userIdealOutcome = options?.userIdealOutcome?.trim() || undefined;
@@ -311,10 +326,12 @@ export class GameEngineService {
             intent: options?.intent,
             userIdealOutcome
         }]);
+        if (this.isReplaced(session)) return null;
 
         this.state.status.set('generating');
 
         return {
+            session,
             userText,
             options,
             currentIntent: options?.intent || GAME_INTENTS.ACTION,
@@ -327,13 +344,14 @@ export class GameEngineService {
 
     /**
      * Phase 2: ensureCacheValid; on failure surfaces a snackbar (with the legacy-
-     * autoswitch note prepended when applicable) and returns false.
+     * autoswitch note prepended when applicable) and returns false, as it does
+     * without a message once the turn's session was replaced.
      */
     private async prepareCacheOrAbort(turn: TurnContext): Promise<boolean> {
         try {
-            await this.ensureCacheValid();
-            return true;
+            return await this.ensureCacheValid(turn.session);
         } catch (e: unknown) {
+            if (this.isReplaced(turn.session)) return false;
             const sessionExpired = e instanceof Error && e.message === 'SESSION_EXPIRED';
             if (sessionExpired) {
                 // Service threw without committing a result. resetCacheState
@@ -391,7 +409,8 @@ export class GameEngineService {
             engine = this.singleCallEngine;
         }
 
-        this.currentAbortController = new AbortController();
+        const abort = new AbortController();
+        this.currentAbortController = abort;
         const provider = buildCtx.provider;
         if (!provider) throw new Error('No active LLM provider');
         // The engine never inspects provider capabilities or cache state for
@@ -407,7 +426,7 @@ export class GameEngineService {
             providerConfig: this.providerRegistry.getActiveConfig(),
             cachedContentName: buildCtx.kbCacheName || undefined,
             systemInstruction: this.contextBuilder.getEffectiveSystemInstruction(buildCtx, !omitKB),
-            abortSignal: this.currentAbortController.signal
+            abort
         };
     }
 
@@ -418,8 +437,11 @@ export class GameEngineService {
             intent: turn.currentIntent,
             outputLanguage: req.lang,
             modelMsgId: turn.modelMsgId,
-            signal: req.abortSignal,
-            updateMessages: (updater) => this.chatHistory.updateMessages(updater),
+            signal: req.abort.signal,
+            updateMessages: (updater) => {
+                if (this.session.isCurrent(turn.session)) void this.chatHistory.updateMessages(updater);
+                else req.abort.abort();
+            },
             provider: req.provider,
             providerConfig: req.providerConfig,
             cachedContentName: req.cachedContentName,
@@ -445,7 +467,8 @@ export class GameEngineService {
      * Catches errors thrown anywhere in phases 3-tail. AbortError is the silent path.
      * Any other error is written into history and the Book saved as `save` says: a
      * failure that left no content change behind saves without stamping the Book,
-     * so sync does not take the error for a newer version.
+     * so sync does not take the error for a newer version. Once written, it is
+     * neither told nor saved when another session was loaded meanwhile.
      */
     private async handleTurnError(e: unknown, save: { bumpTimestamp: boolean }): Promise<void> {
         this.currentAbortController = null;
@@ -462,6 +485,7 @@ export class GameEngineService {
         console.error(e);
         this.state.status.set('error');
 
+        const session = this.session.mark();
         const errMsg = (e instanceof Error) ? e.message : this.i18n.translate('ui.CONN_ERROR');
         const errorContent = this.i18n.translate('ui.ERR_PREFIX', { error: errMsg });
         await this.chatHistory.updateMessages(prev => {
@@ -476,6 +500,7 @@ export class GameEngineService {
             }
             return updated;
         });
+        if (this.isReplaced(session)) return;
         this.snackBar.open(
             this.i18n.translate('ui.GEN_FAILED', { error: errMsg }),
             this.i18n.translate('ui.CLOSE'),
@@ -498,8 +523,9 @@ export class GameEngineService {
      * via CacheManager, then commits the result back to the kbCacheXxx
      * signals and arms the storage timer. Throws SESSION_EXPIRED if the KB
      * is unrecoverable; phase 2's catch block surfaces that to the user.
+     * Resolves false, committing nothing, when `session` was replaced meanwhile.
      */
-    private async ensureCacheValid(): Promise<void> {
+    private async ensureCacheValid(session: SessionMark): Promise<boolean> {
         const cacheProvider = this.providerRegistry.getActive();
         if (!cacheProvider) throw new Error('No active LLM provider');
         const resolvedModelId = this.providerRegistry.getActiveModelId();
@@ -520,6 +546,7 @@ export class GameEngineService {
             currentCacheTokens: this.state.kbCacheTokens(),
             currentCacheExpireTime: this.state.kbCacheExpireTime()
         });
+        if (this.isReplaced(session)) return false;
 
         this.state.kbCacheName.set(cacheResult.cacheName);
         this.state.kbCacheExpireTime.set(cacheResult.expireTime);
@@ -542,6 +569,7 @@ export class GameEngineService {
         } else {
             this.cacheManager.stopStorageTimer();
         }
+        return true;
     }
 
     /**

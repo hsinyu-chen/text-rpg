@@ -31,7 +31,11 @@ const FAILURE = new Error('connection refused');
 describe('GameEngineService saving after a failure', () => {
     let engine: GameEngineService;
     let messages: WritableSignal<ChatMessage[]>;
-    const session = { saveCurrentSessionToBook: vi.fn<(opts?: { bumpTimestamp?: boolean }) => Promise<void>>() };
+    const session = {
+        mark: () => ({ generation: 1 }),
+        isCurrent: () => true,
+        saveCurrentSessionToBook: vi.fn<(opts?: { bumpTimestamp?: boolean }) => Promise<void>>(),
+    };
     const singleCallEngine = { runTurn: vi.fn<() => Promise<StreamProcessResult>>() };
     const commitService = {
         applyCorrection: vi.fn(),
