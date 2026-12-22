@@ -57,3 +57,14 @@ export function judgeVersions({ local, remote, known, direction }: BookPair, her
     if (holdsCloud && heldByCloud) return local > remote ? 'upload' : 'download';
     return holdsCloud ? 'upload' : 'download';
 }
+
+/**
+ * The time the deletion of a Book, asked for on this device at `deletedAt`, goes out with, over the version the cloud
+ * lists at `remote`; `null` for a version this device has not seen, which the deletion spares. Without a baseline a
+ * version newer than the deletion counts as not seen.
+ */
+export function deletionTime(deletedAt: number, remote: number, known: BookBaseline | undefined): number | null {
+    // Not older than the version it deletes, which another device's clock may have put after it.
+    if (known) return known.remote === remote ? Math.max(deletedAt, remote) : null;
+    return remote > deletedAt ? null : deletedAt;
+}

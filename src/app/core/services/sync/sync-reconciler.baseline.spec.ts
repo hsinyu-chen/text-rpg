@@ -283,6 +283,48 @@ describe('SyncReconciler over a Book both sides hold', () => {
         });
     });
 
+    describe('a pending deletion of a Book the cloud has', () => {
+        type Fate = 'deleted' | 'spared' | 'queued';
+        const AT = 1_000;
+        const rows: [string, number, BookBaseline | undefined, Fate, number][] = [
+            ['the version last matched', 600, { local: 500, remote: 600 }, 'deleted', AT],
+            ['the version last matched, put later by another clock', 1_600, { local: 500, remote: 1_600 }, 'deleted', 1_600],
+            ['a version not seen, older than the deletion', 600, { local: 500, remote: 500 }, 'spared', AT],
+            ['a version not seen, newer than the deletion', 1_600, { local: 500, remote: 500 }, 'spared', AT],
+            ['an older version, without a baseline', 600, undefined, 'deleted', AT],
+            ['a version of the same time, without a baseline', AT, undefined, 'deleted', AT],
+            ['a newer version, without a baseline', 1_600, undefined, 'spared', AT],
+        ];
+
+        it.each(rows.flatMap(([what, listed, known, fate, time]) => DIRECTIONS.map(direction => (
+            [what, direction, direction === 'pull-only' && fate === 'deleted' ? 'queued' : fate, listed, known, time] as const
+        ))))('of %s, %s: %s', async (_what, direction, fate, listed, known, time) => {
+            cloud.putBook(version(listed, 'a'));
+            device.pending.write('book', [{ id: 'X', deletedAt: AT }]);
+            if (known) device.setBaseline('X', known);
+
+            const report = await device.runSync(direction);
+
+            const tombstones = [...cloud.files.keys()].filter(path => path.startsWith('tombstones/'));
+            expect(report.errors).toEqual([]);
+            expect({ inCloud: cloud.book('X') !== undefined, here: device.books.has('X'), pending: device.pending.read('book'), tombstones }).toEqual({
+                deleted: { inCloud: false, here: false, pending: [], tombstones: [`tombstones/books/X/${time}`] },
+                spared: { inCloud: true, here: direction !== 'push-only', pending: [], tombstones: [] },
+                queued: { inCloud: true, here: true, pending: [{ id: 'X', deletedAt: AT }], tombstones: [] },
+            }[fate]);
+        });
+
+        it('writes the tombstone and leaves the queue when the cloud has nothing under the id, whatever the baseline', async () => {
+            device.pending.write('book', [{ id: 'X', deletedAt: AT }]);
+            device.setBaseline('X', { local: 1, remote: 1 });
+
+            await device.runSync();
+
+            expect([...cloud.files.keys()]).toEqual([`tombstones/books/X/${AT}`]);
+            expect(device.pending.read('book')).toEqual([]);
+        });
+    });
+
     describe('times that differ from the version\'s own', () => {
         it('neither loops nor copies when the server cuts the listed time to whole seconds', async () => {
             cloud.listedMeta = meta => (meta['last-active'] ? { 'last-active': String(Math.floor(Number(meta['last-active']) / 1000) * 1000) } : meta);

@@ -15,7 +15,8 @@ export type AutoSyncMode = 'off' | 'two-way' | 'pull-only' | 'push-only';
  * modes are asymmetric on purpose (see plan):
  *   - `pull-only`: cloud is source of truth for existence. Local deletes
  *     don't propagate; the pending tombstone queue is kept for a later run
- *     that writes the cloud. Local-only entries are NOT uploaded (cloud may
+ *     that writes the cloud, less the Books whose cloud version this device
+ *     has not seen, which no direction deletes. Local-only entries are NOT uploaded (cloud may
  *     have just deleted them from another device).
  *   - `push-only`: local is source of truth for what we own. Cloud
  *     tombstones are ignored. Remote-only entries are NOT deleted from
@@ -67,6 +68,7 @@ export interface Tombstone {
      * (tombstone newer) or whether it represents a post-delete edit on
      * another device that should propagate as upload (local newer). A Book
      * it deletes that holds changes not uploaded goes on as a copy.
+     * For a Book it is the time of the version deleted when that is later.
      */
     deletedAt: number;
 }

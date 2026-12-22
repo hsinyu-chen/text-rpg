@@ -9,7 +9,7 @@ import { PendingDeletion, SyncTombstoneTracker } from './tombstone-tracker.servi
 import { ResourceAdapter, ResourceAdapterRegistry, SyncEntity } from './resource-adapter';
 import { BookBackupService } from './book-backup.service';
 import { holdsAllOf } from './book-containment';
-import { BookPair, judgeTimes, judgeVersions } from './book-direction';
+import { BookPair, deletionTime, judgeTimes, judgeVersions } from './book-direction';
 import { cleanBookForSync } from './clean.util';
 import type { SyncBaseline } from './sync-baseline.store';
 
@@ -276,9 +276,11 @@ export class SyncReconciler {
         const remoteById = new Map(remoteList.map(r => [r.id, r]));
         const localById = new Map(localList.map(l => [l.id, l]));
 
+        if (baseline) this.dropSparedDeletions(remoteById, baseline);
+
         // `pull-only` treats local as a read-only mirror of cloud: pending
         // local deletes don't propagate this run, but the queue is
-        // preserved verbatim so a later two-way run can still honour the
+        // preserved so a later two-way run can still honour the
         // user's original intent. Don't seed justDeletedIds: cloud still
         // has the entity and the main loop will re-download it (matches
         // "刪本地 = 清快取,下次同步又會回來").
@@ -292,7 +294,8 @@ export class SyncReconciler {
             // remove from the local tracking list once both succeed.
             // Use the deletedAt captured at delete-time — NOT Date.now() — so a
             // retry doesn't advance the timestamp and clobber a legitimate
-            // post-delete edit on another device.
+            // post-delete edit on another device; a Book's is moved only as
+            // far as the version it deletes (`deletionTime`).
             const pending = this.tombstones.read(resource);
             const remaining: PendingDeletion[] = [];
             // Pre-seed with every pending id so the main loop won't resurrect
@@ -303,8 +306,10 @@ export class SyncReconciler {
             for (const p of pending) justDeletedIds.add(p.id);
             for (const entry of pending) {
                 let tombstoneWritten = false;
+                const remote = remoteById.get(entry.id);
+                const deletedAt = (baseline && remote && deletionTime(entry.deletedAt, remote.lastActiveAt, baseline.get(entry.id))) ?? entry.deletedAt;
                 try {
-                    await backend.writeTombstone(resource, entry.id, entry.deletedAt);
+                    await backend.writeTombstone(resource, entry.id, deletedAt);
                     tombstoneWritten = true;
                 } catch (e) {
                     console.error(`[Sync] Failed to write tombstone for ${resource} ${entry.id}, will retry`, e);
@@ -465,6 +470,21 @@ export class SyncReconciler {
 
         baseline?.retainOnly(new Set([...localById.keys(), ...remoteById.keys()]));
         return report;
+    }
+
+    /**
+     * Forgets each pending deletion of a Book whose cloud version this device has not seen, in every direction:
+     * a pull-only sync downloads that version, which would make it a seen one for the next sync that deletes.
+     */
+    private dropSparedDeletions(remoteById: ReadonlyMap<string, RemoteEntry>, baseline: SyncBaseline): void {
+        const pending = this.tombstones.read('book');
+        const kept = pending.filter(({ id, deletedAt }) => {
+            const remote = remoteById.get(id);
+            return !remote || deletionTime(deletedAt, remote.lastActiveAt, baseline.get(id)) !== null;
+        });
+        if (kept.length === pending.length) return;
+        console.warn(`[Sync book] ${pending.length - kept.length} deletion(s) not carried out: the cloud has a version this device has not seen`);
+        this.tombstones.write('book', kept);
     }
 
     /** Moves a Book both sides hold the way `book-direction.ts` judges it; a cloud version it cannot read moves nothing. */

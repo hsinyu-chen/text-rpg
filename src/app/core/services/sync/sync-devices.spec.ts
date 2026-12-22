@@ -169,6 +169,20 @@ const SEQUENCES: readonly Sequence[] = [
         },
     },
     {
+        name: 'S14: B deletes the Book without having A\'s turn, played before the deletion',
+        run: async p => {
+            await turn(p, p.a, 'a2');
+            await p.b.remove('X');
+            for (const device of [p.b, p.a, p.b]) await device.runSync();
+        },
+        texts: ['first', 'a2'], lostByOldBuilds: ['first', 'a2'],
+        check: ({ a, b, cloud }) => {
+            for (const device of [a, b]) expect(device.texts('X')).toEqual(['first', 'a2', 'kb']);
+            expect(textsOf(cloud.book('X')!)).toEqual(['first', 'a2', 'kb']);
+            expect(b.pending.read('book')).toEqual([]);
+        },
+    },
+    {
         name: 'S8: a push-only device plays on after its own uploads',
         options: { a: { direction: 'push-only' } },
         run: async p => { await turn(p, p.a, 'a2'); await turn(p, p.a, 'a3'); },
@@ -422,6 +436,44 @@ describe('Books on several devices', () => {
         });
     });
 
+    describe('a Book deleted on this device', () => {
+        it('S15: goes everywhere though the clock of the device that played it last is ahead', async () => {
+            const p = await start({ ...SEQUENCES[0], options: { a: { skew: 500 } } }, false);
+            const played = p.a.book('X').lastActiveAt;
+            await p.b.remove('X');
+            for (const device of [p.b, p.a, p.b]) await device.runSync();
+
+            expect([p.a.books.size, p.b.books.size, p.cloud.books()]).toEqual([0, 0, []]);
+            expect([...p.cloud.files.keys()].filter(path => path.startsWith('tombstones/'))).toEqual([`tombstones/books/X/${played}`]);
+        });
+
+        it.each([[true, ['first', 'a2', 'kb']], [false, undefined]])(
+            'S16: comes back under pull-only; a later two-way sync carries the deletion out, sparing a turn played since (%s)', async (played, left) => {
+                const p = await start(SEQUENCES[0], false);
+                await p.a.remove('X');
+                await p.a.runSync('pull-only');
+                expect(p.a.texts('X')).toEqual(['first', 'kb']);
+                p.world.tick();
+                if (played) await p.a.play('X', 'a2');
+                for (const device of [p.a, p.a, p.b, p.a]) await device.runSync();
+
+                for (const device of [p.a, p.b]) expect(device.books.has('X') ? device.texts('X') : undefined).toEqual(left);
+            },
+        );
+
+        it('stays when a pull-only sync brings a version it had not seen, as the next two-way sync leaves it', async () => {
+            const p = await start(SEQUENCES[0], false);
+            await p.a.remove('X');
+            p.world.tick();
+            await turn(p, p.b, 'b2');
+            await p.a.runSync('pull-only');
+            expect(p.a.pending.read('book')).toEqual([]);
+            for (const device of [p.a, p.b, p.a]) await device.runSync();
+
+            for (const device of [p.a, p.b]) expect(device.texts('X')).toEqual(['first', 'b2', 'kb']);
+        });
+    });
+
     it('a pull-only conflict copy is uploaded by the first two-way sync', async () => {
         const p = await start({ ...SEQUENCES[0], options: { b: { direction: 'pull-only' } } }, false);
         await turn(p, p.a, 'a2');
@@ -545,6 +597,10 @@ describe('Books on several devices', () => {
                     world.tick(5);
                     const device = devices[Math.floor(next() * devices.length)];
                     const ids = [...device.books.keys()];
+                    if (ids.length === 0) {
+                        await device.runSync();
+                        continue;
+                    }
                     const id = ids[Math.floor(next() * ids.length)];
                     const what = next();
                     const text = `t${step}`;
@@ -556,6 +612,9 @@ describe('Books on several devices', () => {
                         alive.add(text);
                     } else if (what < 0.55) {
                         await device.open(id);
+                    } else if (what < 0.6 && device.session.currentBookId() !== id) {
+                        for (const gone of device.texts(id)) alive.delete(gone);
+                        await device.remove(id);
                     } else {
                         await device.runSync();
                     }

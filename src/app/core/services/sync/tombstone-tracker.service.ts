@@ -33,7 +33,7 @@ export class SyncTombstoneTracker {
      * Stage a pending deletion. Same id deleted twice (re-add then delete)
      * updates the timestamp to the latest delete — that's the correct
      * latest-delete semantics. The deletedAt captured here is what later
-     * propagates to cloud; sync retries must NOT advance it, otherwise a
+     * propagates to cloud, for a Book not older than the version it deletes; sync retries must NOT advance it, otherwise a
      * retry could clobber a legitimate post-delete edit on another device.
      */
     track(resource: SyncResource, id: string): void {
