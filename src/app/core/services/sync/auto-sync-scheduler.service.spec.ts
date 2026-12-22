@@ -9,6 +9,7 @@ import { KVStore } from '../kv/kv-store';
 import { SessionService } from '../session.service';
 import { BookRepository } from '../storage/book.repository';
 import { AutoSyncScheduler } from './auto-sync-scheduler.service';
+import { BookBackupService } from './book-backup.service';
 import { PromptCloudSyncService } from './prompt-cloud-sync.service';
 import { SnapshotService } from './snapshot.service';
 import { SYNC_BACKENDS } from './sync-backends.providers';
@@ -88,6 +89,7 @@ describe('AutoSyncScheduler and SyncService', () => {
                 { provide: GameStateService, useValue: { status } },
                 { provide: PromptCloudSyncService, useValue: { registerBackendResolver: vi.fn() } },
                 { provide: SnapshotService, useValue: { registerBackendResolver: vi.fn(), runRetentionInBackground: vi.fn() } },
+                { provide: BookBackupService, useValue: { prune: async () => undefined } },
             ],
         });
         sync = TestBed.inject(SyncService);

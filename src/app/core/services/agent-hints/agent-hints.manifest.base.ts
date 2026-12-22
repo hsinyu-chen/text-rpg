@@ -59,4 +59,8 @@ export const VIRTUAL_PATHS: AgentHintPathDecl[] = [
   { path: 'sidebar/adventure-books/rename-book' },
   { path: 'sidebar/adventure-books/delete-book' },
   { path: 'sidebar/adventure-books/active-cache-badge' },
+
+  // sidebar/adventure-books/advanced-sync-tools/backups — per-row buttons of the versions sync replaced, in the Advanced Sync Tools dialog.
+  { path: 'sidebar/adventure-books/advanced-sync-tools/backups/restore-as-new' },
+  { path: 'sidebar/adventure-books/advanced-sync-tools/backups/delete' },
 ];

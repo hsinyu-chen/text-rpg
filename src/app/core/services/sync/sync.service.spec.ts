@@ -8,6 +8,7 @@ import { KVStore } from '../kv/kv-store';
 import { SessionService } from '../session.service';
 import { BookRepository } from '../storage/book.repository';
 import { AutoSyncScheduler } from './auto-sync-scheduler.service';
+import { BookBackupService } from './book-backup.service';
 import { PromptCloudSyncService } from './prompt-cloud-sync.service';
 import { SnapshotService } from './snapshot.service';
 import { SyncBackendResolver } from './sync-backend-resolver.service';
@@ -25,12 +26,14 @@ describe('SyncService and the current Book', () => {
     const reconciler = { reconcileAll: vi.fn(), forcePullAll: vi.fn() };
     const backend = { authenticate: vi.fn(async () => undefined) };
     const activeDirection = vi.fn<() => SyncDirection | null>();
+    const bookBackups = { prune: vi.fn<() => Promise<void>>() };
     let sync: SyncService;
 
     beforeEach(() => {
         vi.clearAllMocks();
         session.currentBookId.set('b1');
         activeDirection.mockReturnValue('two-way');
+        bookBackups.prune.mockResolvedValue(undefined);
         reconciler.reconcileAll.mockResolvedValue(reconciled(['b1']));
         TestBed.configureTestingModule({
             providers: [
@@ -50,6 +53,7 @@ describe('SyncService and the current Book', () => {
                     useValue: { register: vi.fn(), activeDirection, notifySyncCompleted: vi.fn(), recordRun: vi.fn() },
                 },
                 { provide: KVStore, useValue: new InMemoryKVStore() },
+                { provide: BookBackupService, useValue: bookBackups },
             ],
         });
         sync = TestBed.inject(SyncService);
@@ -116,6 +120,24 @@ describe('SyncService and the current Book', () => {
 
         await expect(sync.syncAll()).rejects.toThrow('offline');
 
+        await expect(sync.syncAll()).resolves.toEqual({});
+    });
+
+    it('drops the kept versions beyond their limits once a sync has reconciled', async () => {
+        await sync.syncAll();
+
+        expect(bookBackups.prune).toHaveBeenCalledOnce();
+        expect(bookBackups.prune.mock.invocationCallOrder[0]).toBeGreaterThan(reconciler.reconcileAll.mock.invocationCallOrder[0]);
+    });
+
+    it.each<[string, () => Promise<void>]>([
+        ['fails', () => Promise.reject(new Error('idb down'))],
+        ['never ends', () => new Promise(() => undefined)],
+    ])('ends a sync as it went when dropping the kept versions %s', async (_case, prune) => {
+        vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        bookBackups.prune.mockImplementation(prune);
+
+        await expect(sync.syncAll()).resolves.toEqual({});
         await expect(sync.syncAll()).resolves.toEqual({});
     });
 

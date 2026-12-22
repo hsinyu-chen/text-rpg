@@ -5,31 +5,51 @@ import { MATERIAL_ANIMATIONS } from '@angular/material/core';
 import { MatDialog } from '@angular/material/dialog';
 import { MatSnackBar } from '@angular/material/snack-bar';
 import { OverlayContainer } from '@angular/cdk/overlay';
+import type { Book } from '@app/core/models/types';
 import { DialogService } from '@app/core/services/dialog.service';
 import { GameStateService } from '@app/core/services/game-state.service';
 import { KVStore } from '@app/core/services/kv/kv-store';
 import { LoadingService } from '@app/core/services/loading.service';
+import { BookBackupEntry, BookBackupService } from '@app/core/services/sync/book-backup.service';
 import { SnapshotService } from '@app/core/services/sync/snapshot.service';
 import { SYNC_BACKENDS } from '@app/core/services/sync/sync-backends.providers';
 import { SyncService } from '@app/core/services/sync/sync.service';
 import { InMemoryKVStore } from '@app/core/testing/in-memory-kv-store';
 import { AdvancedSyncToolsDialogComponent } from './advanced-sync-tools-dialog.component';
 
-describe('AdvancedSyncToolsDialogComponent, its title', () => {
+const BACKUPS_TAB = 2;
+
+const ENTRIES: BookBackupEntry[] = [
+    { key: 'b1|200', name: 'Act 1', replacedAt: 200, side: 'remote' },
+    { key: 'b2|100', name: 'Act 2', replacedAt: 100, side: 'local' },
+];
+
+describe('AdvancedSyncToolsDialogComponent', () => {
+    const backups = {
+        list: vi.fn<BookBackupService['list']>(),
+        restoreAsNew: vi.fn<BookBackupService['restoreAsNew']>(),
+        remove: vi.fn<BookBackupService['remove']>(),
+    };
+    const confirm = vi.fn<DialogService['confirm']>();
+    const snackBar = { open: vi.fn() };
     let overlay: HTMLElement;
 
     beforeEach(() => {
+        vi.resetAllMocks();
+        backups.list.mockResolvedValue(ENTRIES);
+        backups.remove.mockResolvedValue(undefined);
         TestBed.configureTestingModule({
             providers: [
                 { provide: MATERIAL_ANIMATIONS, useValue: { animationsDisabled: true } },
                 { provide: KVStore, useValue: new InMemoryKVStore({ app_interface_language: 'en', sync_backend: 'file' }) },
                 { provide: SnapshotService, useValue: { getDeviceId: () => 'device-1', listSnapshots: async () => [] } },
+                { provide: BookBackupService, useValue: backups },
                 { provide: SyncService, useValue: {} },
                 { provide: SYNC_BACKENDS, useValue: { id: 'file', label: 'Local Folder', supportsBackgroundSync: true }, multi: true },
                 { provide: GameStateService, useValue: { isBusy: signal(false) } },
-                { provide: DialogService, useValue: {} },
+                { provide: DialogService, useValue: { confirm } },
                 { provide: LoadingService, useValue: { show: vi.fn(), hide: vi.fn() } },
-                { provide: MatSnackBar, useValue: { open: vi.fn() } },
+                { provide: MatSnackBar, useValue: snackBar },
             ],
         });
         overlay = TestBed.inject(OverlayContainer).getContainerElement();
@@ -37,10 +57,10 @@ describe('AdvancedSyncToolsDialogComponent, its title', () => {
 
     afterEach(() => {
         TestBed.inject(MatDialog).closeAll();
+        vi.restoreAllMocks();
     });
 
-    async function open(): Promise<void> {
-        TestBed.inject(MatDialog).open(AdvancedSyncToolsDialogComponent);
+    async function settle(): Promise<void> {
         for (let i = 0; i < 3; i++) {
             TestBed.tick();
             await new Promise(resolve => setTimeout(resolve, 0));
@@ -48,9 +68,116 @@ describe('AdvancedSyncToolsDialogComponent, its title', () => {
         TestBed.tick();
     }
 
+    async function open(tab = 0): Promise<void> {
+        TestBed.inject(MatDialog).open(AdvancedSyncToolsDialogComponent).componentInstance.selectedTab = tab;
+        await settle();
+    }
+
     it('names the backend in use as it names itself, a local folder as Local Folder', async () => {
         await open();
 
         expect(overlay.querySelector('.backend-tag')!.textContent!.trim()).toBe('Local Folder');
+    });
+
+    describe('the versions replaced by sync', () => {
+        const rows = () => [...overlay.querySelectorAll<HTMLElement>('.backups-table tr.mat-mdc-row')];
+        const cells = (row: HTMLElement) => [...row.querySelectorAll('td')].map(td => td.textContent?.trim()).slice(0, 3);
+        const names = () => rows().map(row => cells(row)[0]);
+
+        async function click(target: ParentNode, selector: string): Promise<void> {
+            target.querySelector<HTMLButtonElement>(selector)!.click();
+            await settle();
+        }
+
+        it('lists each version with its Book, the time and whose version it is, and says how long it stays', async () => {
+            await open(BACKUPS_TAB);
+
+            expect(rows().map(cells)).toEqual([
+                ['Act 1', expect.stringMatching(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/), 'Cloud'],
+                ['Act 2', expect.stringMatching(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/), 'This device'],
+            ]);
+            expect(overlay.textContent).toContain('2 version(s)');
+            expect(overlay.textContent).toContain('the 3 newest of each Book stay, for 14 days');
+        });
+
+        it('names the two buttons of a row for a screen reader', async () => {
+            await open(BACKUPS_TAB);
+
+            expect([...rows()[0].querySelectorAll('button')].map(b => b.getAttribute('aria-label'))).toEqual(['Save as a new Book', 'Delete']);
+        });
+
+        it('says there is none', async () => {
+            backups.list.mockResolvedValue([]);
+
+            await open(BACKUPS_TAB);
+
+            expect(rows()).toEqual([]);
+            expect(overlay.textContent).toContain('No replaced version is kept on this device.');
+        });
+
+        it('tells of a list that fails in the tab, not that there is none, and lists them on the next try', async () => {
+            vi.spyOn(console, 'error').mockImplementation(() => undefined);
+            backups.list.mockRejectedValueOnce(new Error('idb down'));
+
+            await open(BACKUPS_TAB);
+
+            expect(overlay.textContent).toContain('Failed to list the replaced versions: idb down');
+            expect(overlay.textContent).not.toContain('No replaced version is kept on this device.');
+            expect(snackBar.open).not.toHaveBeenCalled();
+
+            await click(overlay, '.backups-refresh');
+            expect(names()).toEqual(['Act 1', 'Act 2']);
+        });
+
+        it('saves a version as a new Book and names it', async () => {
+            backups.restoreAsNew.mockResolvedValue({ id: 'new', name: 'Act 1 (restored)' } as Book);
+            await open(BACKUPS_TAB);
+
+            await click(rows()[0], '.backup-restore');
+
+            expect(backups.restoreAsNew).toHaveBeenCalledExactlyOnceWith('b1|200');
+            expect(snackBar.open).toHaveBeenCalledWith('Saved as the new Book "Act 1 (restored)".', expect.any(String), { duration: 4000 });
+            expect(names()).toEqual(['Act 1', 'Act 2']);
+        });
+
+        it('says a version is no longer kept and lists them again', async () => {
+            backups.restoreAsNew.mockResolvedValue(null);
+            await open(BACKUPS_TAB);
+            backups.list.mockResolvedValue([ENTRIES[1]]);
+
+            await click(rows()[0], '.backup-restore');
+
+            expect(snackBar.open).toHaveBeenCalledWith('That version is no longer kept.', expect.any(String), { duration: 4000 });
+            expect(names()).toEqual(['Act 2']);
+        });
+
+        it('deletes a version only once the deletion is confirmed', async () => {
+            await open(BACKUPS_TAB);
+            confirm.mockResolvedValueOnce(false);
+
+            await click(rows()[1], '.backup-delete');
+            expect(backups.remove).not.toHaveBeenCalled();
+            expect(confirm.mock.calls[0][0]).toContain('"Act 2"');
+
+            confirm.mockResolvedValueOnce(true);
+            await click(rows()[1], '.backup-delete');
+            expect(backups.remove).toHaveBeenCalledExactlyOnceWith('b2|100');
+            expect(names()).toEqual(['Act 1']);
+        });
+
+        it.each([
+            ['saving', '.backup-restore', 'restoreAsNew', 'Saving as a new Book failed: idb down'],
+            ['deleting', '.backup-delete', 'remove', 'Delete failed: idb down'],
+        ] as const)('tells of %s a version that fails and keeps it listed', async (_case, button, method, message) => {
+            vi.spyOn(console, 'error').mockImplementation(() => undefined);
+            confirm.mockResolvedValue(true);
+            backups[method].mockRejectedValue(new Error('idb down'));
+            await open(BACKUPS_TAB);
+
+            await click(rows()[0], button);
+
+            expect(snackBar.open).toHaveBeenCalledWith(message, expect.any(String), { panelClass: ['snackbar-error'] });
+            expect(names()).toEqual(['Act 1', 'Act 2']);
+        });
     });
 });

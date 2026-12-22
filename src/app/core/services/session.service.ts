@@ -22,6 +22,7 @@ import { applyFoldToStatsYaml, buildStatBaseline, parseStats } from './stats/sta
 import { isStatsYamlFilename, priorStatDeltaLists } from './stats/stats-opt-in.util';
 import { computeCurrent } from './stats/stat-ledger.service';
 import { SessionBookWriter, type StalePolicy } from './session-book-writer.service';
+import { BookCopyService, withoutServerCache } from './book-copy.service';
 
 // Legacy saves stored intent as the raw localized tag (e.g. zh-tw "<行動意圖>",
 // en "<Action>") instead of the canonical GAME_INTENTS id. Built dynamically
@@ -175,6 +176,7 @@ export class SessionService {
     private sessionFile = inject(SessionFileService);
     private i18n = inject(I18nService);
     private writer = inject(SessionBookWriter);
+    private bookCopy = inject(BookCopyService);
 
     /** The stored version (`lastActiveAt`) of the current Book this tab's memory came from; `null` without a current Book. */
     private basis: number | null = null;
@@ -550,14 +552,8 @@ export class SessionService {
 
     /** Saves `session` as a new Book next to the stored one, makes it the current Book and tells the user. */
     private async keepAsCopy(session: Book, stored: Book | undefined): Promise<void> {
-        const now = Date.now();
-        const copy: Book = {
-            ...session,
-            id: crypto.randomUUID(),
-            name: await this.uniqueBookName(this.i18n.translate('ui.CONFLICT_COPY_NAME', { name: session.name }), session.collectionId),
-            createdAt: now,
-            lastActiveAt: now,
-        };
+        const name = await this.bookCopy.uniqueName(this.i18n.translate('ui.CONFLICT_COPY_NAME', { name: session.name }), session.collectionId);
+        const copy = this.bookCopy.asCopy(session, name);
         console.warn(`[SessionService] Book ${session.id} is newer than this session; keeping the session as Book ${copy.id}.`);
         await this.books.save(copy);
         this.currentBookId.set(copy.id);
@@ -801,7 +797,7 @@ export class SessionService {
 
         const newBook: Book = {
             id: newBookId,
-            name: await this.uniqueBookName(newNameForNewBook, oldBook.collectionId || ROOT_COLLECTION_ID),
+            name: await this.bookCopy.uniqueName(newNameForNewBook, oldBook.collectionId || ROOT_COLLECTION_ID),
             collectionId: oldBook.collectionId || ROOT_COLLECTION_ID, // Inherit collection from previous Act
             createdAt: Date.now(),
             lastActiveAt: Date.now(),
@@ -980,7 +976,7 @@ export class SessionService {
             if (!holdsCacheMetadata(book.stats)) continue;
             await this.books.update(book.id, stored => {
                 if (!stored || !holdsCacheMetadata(stored.stats)) return null;
-                return { ...stored, stats: { ...stored.stats, kbCacheName: null, kbCacheExpireTime: null, kbCacheTokens: 0, kbCacheHash: null } };
+                return withoutServerCache(stored);
             });
         }
         return count;
@@ -1031,23 +1027,6 @@ export class SessionService {
         }
 
         console.log('[SessionService] Session imported:', save.name);
-    }
-
-    /**
-     * Returns `base`, or `base-1` / `base-2` / … if a book with that name already
-     * exists in the same collection — keeps auto-generated `Act.N` names from
-     * silently colliding when the act number can't advance (e.g. a fresh KB).
-     */
-    private async uniqueBookName(base: string, collectionId: string): Promise<string> {
-        const taken = new Set(
-            (await this.books.list())
-                .filter(b => (b.collectionId || ROOT_COLLECTION_ID) === collectionId)
-                .map(b => b.name)
-        );
-        if (!taken.has(base)) return base;
-        let i = 1;
-        while (taken.has(`${base}-${i}`)) i++;
-        return `${base}-${i}`;
     }
 
     /**

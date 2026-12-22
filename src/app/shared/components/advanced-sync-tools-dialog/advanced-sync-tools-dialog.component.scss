@@ -111,6 +111,15 @@ mat-dialog-content {
 .trigger-badge[data-trigger='forcePush']  { background: color-mix(in srgb, var(--status-warning) 18%, transparent);  color: var(--status-warning); }
 .trigger-badge[data-trigger='forcePull']  { background: color-mix(in srgb, var(--accent-blue) 18%, transparent); color: var(--accent-blue); }
 .trigger-badge[data-trigger='preRestore'] { background: color-mix(in srgb, var(--accent-purple) 18%, transparent); color: var(--accent-purple-light); }
+.trigger-badge[data-side='remote']        { background: color-mix(in srgb, var(--accent-blue) 18%, transparent); color: var(--accent-blue); }
+
+.tab-hint {
+    margin: 0 0 var(--space-3);
+    font-size: 0.8em;
+    opacity: 0.8;
+    line-height: 1.4;
+}
+.backup-name { overflow-wrap: anywhere; }
 
 .note-input {
     width: 100%;

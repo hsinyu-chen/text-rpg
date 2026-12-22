@@ -151,6 +151,87 @@
         }
       </div>
     </mat-tab>
+
+    <!-- ============ Replaced by sync ============ -->
+    <mat-tab [label]="'dialog.backupsTab' | translate">
+      <div class="tab-pad">
+        <p class="tab-hint">{{ 'dialog.backupsHint' | translate: backupLimits }}</p>
+        <div class="snapshots-toolbar">
+          <button mat-stroked-button class="backups-refresh"
+              [disabled]="busy() || loadingBackups()"
+              (click)="refreshBackups()">
+            <mat-icon>refresh</mat-icon>
+            {{ 'dialog.refresh' | translate }}
+          </button>
+          <span class="spacer"></span>
+          @if (!loadingBackups() && backupsError() === null) {
+            <span class="snapshot-count">
+              {{ 'dialog.backupsCount' | translate: { count: backups().length } }}
+            </span>
+          }
+        </div>
+
+        @if (loadingBackups()) {
+          <div class="loading-row">
+            <mat-spinner diameter="24"></mat-spinner>
+            <span>{{ 'dialog.backupsLoading' | translate }}</span>
+          </div>
+        } @else if (backupsError() !== null) {
+          <div class="warn-box" role="alert">
+            <mat-icon>error_outline</mat-icon>
+            <div>{{ 'dialog.backupsListFailed' | translate }}{{ backupsError() }}</div>
+          </div>
+        } @else if (backups().length === 0) {
+          <div class="empty-list">
+            <mat-icon>inbox</mat-icon>
+            <p>{{ 'dialog.backupsEmpty' | translate }}</p>
+          </div>
+        } @else {
+        <table mat-table [dataSource]="backups()" class="snap-table backups-table">
+
+          <ng-container matColumnDef="book">
+            <th mat-header-cell *matHeaderCellDef>{{ 'dialog.backupsBook' | translate }}</th>
+            <td mat-cell *matCellDef="let b" class="backup-name">{{ b.name }}</td>
+          </ng-container>
+
+          <ng-container matColumnDef="time">
+            <th mat-header-cell *matHeaderCellDef>{{ 'dialog.time' | translate }}</th>
+            <td mat-cell *matCellDef="let b" class="num">{{ b.replacedAt | date:'yyyy-MM-dd HH:mm:ss' }}</td>
+          </ng-container>
+
+          <ng-container matColumnDef="side">
+            <th mat-header-cell *matHeaderCellDef>{{ 'dialog.backupsSide' | translate }}</th>
+            <td mat-cell *matCellDef="let b">
+              <span class="trigger-badge" [attr.data-side]="b.side">
+                {{ (b.side === 'local' ? 'dialog.backupsSideLocal' : 'dialog.backupsSideRemote') | translate }}
+              </span>
+            </td>
+          </ng-container>
+
+          <ng-container matColumnDef="actions">
+            <th mat-header-cell *matHeaderCellDef>{{ 'sync.advanced.actionsHeader' | translate }}</th>
+            <td mat-cell *matCellDef="let b" class="actions-cell">
+              <button mat-icon-button color="primary" class="backup-restore"
+                  [disabled]="busy()"
+                  [attr.aria-label]="'dialog.backupsRestore' | translate"
+                  [matTooltip]="'dialog.backupsRestore' | translate" (click)="restoreBackup(b)">
+                <mat-icon>library_add</mat-icon>
+              </button>
+              <button mat-icon-button color="warn" class="backup-delete"
+                  [disabled]="busy()"
+                  [attr.aria-label]="'dialog.delete' | translate"
+                  [matTooltip]="'dialog.delete' | translate" (click)="deleteBackup(b)">
+                <mat-icon>delete</mat-icon>
+              </button>
+            </td>
+          </ng-container>
+
+          <tr mat-header-row *matHeaderRowDef="backupCols"></tr>
+          <tr mat-row *matRowDef="let row; columns: backupCols"></tr>
+        </table>
+        }
+      </div>
+    </mat-tab>
   </mat-tab-group>
 </mat-dialog-content>
 

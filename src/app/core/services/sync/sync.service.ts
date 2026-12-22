@@ -12,6 +12,7 @@ import { SnapshotService } from './snapshot.service';
 import { SyncBackendResolver } from './sync-backend-resolver.service';
 import { AutoSyncScheduler } from './auto-sync-scheduler.service';
 import { SyncReconciler } from './sync-reconciler.service';
+import { BookBackupService } from './book-backup.service';
 import { KVStore } from '../kv/kv-store';
 
 export interface RemoteUpdateAvailable {
@@ -47,6 +48,7 @@ export class SyncService {
     private readonly scheduler = inject(AutoSyncScheduler);
     private readonly reconciler = inject(SyncReconciler);
     private readonly kv = inject(KVStore);
+    private readonly bookBackups = inject(BookBackupService);
 
     /**
      * Set when a non-boot sync downloaded a newer version of the active book.
@@ -160,9 +162,17 @@ export class SyncService {
 
         await this.collections.load();
         await this.handleActiveBookAfterSync(downloadedBookIds, deletedBookIds, openBook);
+        this.pruneBackupsInBackground();
 
         this.scheduler.notifySyncCompleted();
         return totals;
+    }
+
+    /** Not awaited: a sync, and the start-up that may wait for one, goes on whatever the backups' database does. */
+    private pruneBackupsInBackground(): void {
+        void this.bookBackups.prune().catch(e => {
+            console.warn('[SyncService] Dropping the kept versions beyond the limits failed (non-fatal)', e);
+        });
     }
 
     /**

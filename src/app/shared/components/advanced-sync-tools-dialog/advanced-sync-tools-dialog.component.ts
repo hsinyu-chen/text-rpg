@@ -13,6 +13,7 @@ import { SyncService } from '@app/core/services/sync/sync.service';
 import { SyncBackendResolver } from '@app/core/services/sync/sync-backend-resolver.service';
 import { SnapshotService, SnapshotPreOpError } from '@app/core/services/sync/snapshot.service';
 import { SnapshotMeta } from '@app/core/services/sync/sync.types';
+import { BACKUP_MAX_AGE_DAYS, BACKUPS_PER_BOOK, BookBackupEntry, BookBackupService } from '@app/core/services/sync/book-backup.service';
 import { DialogService } from '@app/core/services/dialog.service';
 import { LoadingService } from '@app/core/services/loading.service';
 import { GameStateService } from '@app/core/services/game-state.service';
@@ -40,6 +41,7 @@ export class AdvancedSyncToolsDialogComponent {
     syncService = inject(SyncService);
     syncBackends = inject(SyncBackendResolver);
     private snapshotService = inject(SnapshotService);
+    private bookBackups = inject(BookBackupService);
     state = inject(GameStateService);
     private dialog = inject(DialogService);
     private matDialog = inject(MatDialog);
@@ -68,8 +70,16 @@ export class AdvancedSyncToolsDialogComponent {
 
     readonly cols = ['time', 'trigger', 'counts', 'size', 'device', 'note', 'actions'];
 
+    readonly backups = signal<BookBackupEntry[]>([]);
+    readonly loadingBackups = signal(false);
+    /** Why the last listing failed; the tab shows it, so the other tabs are left alone. */
+    readonly backupsError = signal<string | null>(null);
+    readonly backupLimits = { count: BACKUPS_PER_BOOK, days: BACKUP_MAX_AGE_DAYS };
+    readonly backupCols = ['book', 'time', 'side', 'actions'];
+
     constructor() {
         void this.refreshSnapshots();
+        void this.refreshBackups();
     }
 
     deviceLabel(s: SnapshotMeta): string {
@@ -347,6 +357,63 @@ export class AdvancedSyncToolsDialogComponent {
             input.value = prev;
         } finally {
             this.notesInFlight.delete(s.id);
+        }
+    }
+
+    async refreshBackups() {
+        this.loadingBackups.set(true);
+        this.backupsError.set(null);
+        try {
+            this.backups.set(await this.bookBackups.list());
+        } catch (e) {
+            console.error('[AdvancedSyncTools] listing the replaced versions failed', e);
+            this.backupsError.set(this.errMsg(e));
+        } finally {
+            this.loadingBackups.set(false);
+        }
+    }
+
+    async restoreBackup(b: BookBackupEntry) {
+        this.busy.set(true);
+        try {
+            const book = await this.bookBackups.restoreAsNew(b.key);
+            if (book) {
+                this.snackBar.open(this.t('backupsRestored', { name: book.name }), this.i18n.translate('ui.CLOSE'), { duration: 4000 });
+            } else {
+                this.snackBar.open(this.t('backupsGone'), this.i18n.translate('ui.CLOSE'), { duration: 4000 });
+                await this.refreshBackups();
+            }
+        } catch (e) {
+            console.error('[AdvancedSyncTools] saving a replaced version as a new Book failed', e);
+            this.snackBar.open(this.t('backupsRestoreFailed') + this.errMsg(e), this.i18n.translate('ui.CLOSE'), {
+                panelClass: ['snackbar-error']
+            });
+        } finally {
+            this.busy.set(false);
+        }
+    }
+
+    async deleteBackup(b: BookBackupEntry) {
+        const when = new Date(b.replacedAt).toLocaleString();
+        const confirmed = await this.dialog.confirm(
+            this.t('backupsDeleteBody', { name: b.name, when }),
+            this.t('backupsDeleteTitle'),
+            this.t('delete'),
+        );
+        if (!confirmed) return;
+
+        this.busy.set(true);
+        try {
+            await this.bookBackups.remove(b.key);
+            this.backups.set(this.backups().filter(x => x.key !== b.key));
+            this.snackBar.open(this.t('backupsDeleted'), this.i18n.translate('ui.CLOSE'), { duration: 3000 });
+        } catch (e) {
+            console.error('[AdvancedSyncTools] deleting a replaced version failed', e);
+            this.snackBar.open(this.t('deleteFailed') + this.errMsg(e), this.i18n.translate('ui.CLOSE'), {
+                panelClass: ['snackbar-error']
+            });
+        } finally {
+            this.busy.set(false);
         }
     }
 
