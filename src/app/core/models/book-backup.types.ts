@@ -8,6 +8,7 @@ export interface BookBackup {
     readonly bookId: string;
     /** The Book's name in that version. */
     readonly name: string;
+    /** When it was kept; just after the Book's latest kept version when the clock says no later time. */
     readonly replacedAt: number;
     readonly side: BookBackupSide;
     readonly book: Book;

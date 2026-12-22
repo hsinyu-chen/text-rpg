@@ -94,8 +94,17 @@ describe('BookBackupService', () => {
             expect(keys()).toEqual([`b1|${NOW - 10}`, `b1|${NOW - 20}`, `b1|${NOW}`, `b2|${NOW - 40}`].sort());
         });
 
+        it('keeps a version though three others carry later times, also through a later clean-up', async () => {
+            for (const later of [10, 20, 30]) seed('b1', NOW + later);
+
+            await service.keep(book({ lastActiveAt: 3 }), 'local');
+            await service.prune();
+
+            expect([...rows().values()]).toMatchObject([{ replacedAt: NOW + 20 }, { replacedAt: NOW + 30 }, { book: { lastActiveAt: 3 } }]);
+        });
+
         it('keeps a version, resolving, when dropping the older ones fails', async () => {
-            vi.spyOn(TestBed.inject(BookBackupRepository), 'keys').mockRejectedValueOnce(new Error('idb down'));
+            vi.spyOn(TestBed.inject(BookBackupRepository), 'keys').mockResolvedValueOnce([]).mockRejectedValueOnce(new Error('idb down'));
             const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
             await expect(service.keep(book(), 'local')).resolves.toBeUndefined();
@@ -110,11 +119,18 @@ describe('BookBackupService', () => {
         seed('b2', NOW - 10, { lastActiveAt: 8 });
 
         for (let i = 0; i < 2; i++) await service.keep(book({ lastActiveAt: 7 }), 'local');
-        expect(keys()).toEqual([`b1|${NOW}`, `b2|${NOW - 10}`]);
+        expect(keys()).toEqual([`b1|${NOW + 1}`, `b2|${NOW - 10}`]);
 
-        vi.mocked(Date.now).mockReturnValue(NOW + 1);
+        vi.mocked(Date.now).mockReturnValue(NOW + 2);
         await service.keep(book({ lastActiveAt: 8 }), 'local');
-        expect(keys()).toEqual([`b1|${NOW}`, `b1|${NOW + 1}`, `b2|${NOW - 10}`]);
+        expect(keys()).toEqual([`b1|${NOW + 1}`, `b1|${NOW + 2}`, `b2|${NOW - 10}`]);
+    });
+
+    it('drops a version of the same time kept before only when the new one has all of it', async () => {
+        const saying = (...texts: string[]) => book({ lastActiveAt: 7, messages: texts.map(text => ({ id: text, role: 'model' as const, content: text })) });
+        for (const texts of [['a'], ['a', 'b'], ['a'], ['a']]) await service.keep(saying(...texts), 'local');
+
+        expect([...rows().values()]).toMatchObject([{ book: { messages: [{ id: 'a' }, { id: 'b' }] } }, { book: { messages: [{ id: 'a' }] } }]);
     });
 
     it('keeps two versions of one Book in the same millisecond', async () => {

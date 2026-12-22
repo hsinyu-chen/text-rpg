@@ -41,6 +41,23 @@ describe('SyncReconciler over a Book both sides hold', () => {
 
     afterEach(() => vi.restoreAllMocks());
 
+    const keptHere = () => [...device.kept.values()].map(k => [k.side, textsOf(k.book)]);
+
+    /** Runs `sync` as an app that stops after the first write to the Books or the kept versions of this device. */
+    async function stoppedAfterOneWrite(sync: () => Promise<unknown>): Promise<void> {
+        let writes = 0;
+        const count = () => { if (++writes > 1) throw new Error('stopped'); };
+        const { books, kept } = device;
+        const [setBook, deleteBook, setKept] = [books.set, books.delete, kept.set];
+        const spies = [
+            vi.spyOn(books, 'set').mockImplementation((id, book) => { count(); return setBook.call(books, id, book); }),
+            vi.spyOn(books, 'delete').mockImplementation(id => { count(); return deleteBook.call(books, id); }),
+            vi.spyOn(kept, 'set').mockImplementation((key, backup) => { count(); return setKept.call(kept, key, backup); }),
+        ];
+        await sync();
+        for (const spy of spies) spy.mockRestore();
+    }
+
     async function expectOutcome(outcome: Outcome, { here, cloud: there }: Row, known: BookBaseline | undefined, direction: SyncDirection): Promise<void> {
         device.put(here);
         cloud.putBook(there);
@@ -216,19 +233,68 @@ describe('SyncReconciler over a Book both sides hold', () => {
             expect([...device.kept.values()].map(k => textsOf(k.book))).toEqual([['a', 'c']]);
         });
 
-        it('keeps what the download replaced after it replaced it, and reports a version it could not keep', async () => {
-            device.put(version(500, 'a', 'b'));
-            device.setBaseline('X', { local: 500, remote: 300 });
-            cloud.putBook(version(900, 'a', 'c'));
-            vi.spyOn(device.kept, 'set').mockImplementation(() => {
-                expect(device.texts('X')).toEqual(['a', 'c']);
-                throw new Error('full');
+        describe('that a download replaces', () => {
+            beforeEach(() => {
+                device.put(version(500, 'a', 'b'));
+                device.setBaseline('X', { local: 500, remote: 300 });
+                cloud.putBook(version(900, 'a', 'c'));
             });
 
-            const report = await device.runSync();
+            it('does not download over a version it could not keep, and downloads once it can', async () => {
+                const full = vi.spyOn(device.kept, 'set').mockImplementation(() => { throw new Error('full'); });
 
-            expect(report).toMatchObject({ downloaded: 1, errors: [{ resource: 'book', id: 'X', op: 'download', message: 'full' }] });
-            expect(device.baseline('X')).toEqual({ local: 900, remote: 900 });
+                expect(await device.runSync()).toMatchObject({ downloaded: 0, uploaded: 0, errors: [{ resource: 'book', id: 'X', op: 'download', message: 'full' }] });
+                expect([device.texts('X'), textsOf(cloud.book('X')!), device.baseline('X')]).toEqual([['a', 'b'], ['a', 'c'], { local: 500, remote: 300 }]);
+
+                full.mockRestore();
+                expect(await device.runSync()).toMatchObject({ downloaded: 1, errors: [] });
+                expect([device.texts('X'), keptHere()]).toEqual([['a', 'c'], [['local', ['a', 'b']]]]);
+            });
+
+            it('has it here or kept when the app stops between the two writes', async () => {
+                await stoppedAfterOneWrite(() => device.runSync());
+                expect(world.lost(['a', 'b', 'c'])).toEqual([]);
+
+                world.tick();
+                await device.runSync();
+                expect([device.texts('X'), keptHere()]).toEqual([['a', 'c'], [['local', ['a', 'b']]]]);
+            });
+
+            it('keeps what is stored by then, as a save that leaves the time alone changed it since the listing', async () => {
+                cloud.beforeRead = async () => { device.put(version(500, 'a', 'b', 'unstamped')); };
+
+                await device.runSync();
+
+                expect([device.texts('X'), keptHere()]).toEqual([['a', 'c'], [['local', ['a', 'b', 'unstamped']]]]);
+            });
+        });
+
+        it.each<[string, SyncDirection, () => void, string, readonly string[]]>([
+            ['a download', 'two-way', () => {
+                device.put(version(500, 'a', 'b'));
+                device.setBaseline('X', { local: 500, remote: 300 });
+                cloud.putBook(version(900, 'a', 'c'));
+            }, 'local', ['a', 'b']],
+            ['a deletion', 'two-way', () => {
+                device.put(version(500, 'a', 'b'));
+                cloud.files.set('tombstones/books/X/700', { text: '', meta: {}, modifiedAt: 700 });
+            }, 'local', ['a', 'b']],
+            ['an upload', 'push-only', () => {
+                device.put(version(900, 'a', 'b'));
+                cloud.putBook(version(600, 'a', 'c'));
+            }, 'remote', ['a', 'c']],
+        ])('still has the version %s replaced next to three kept before the clock was set back', async (_what, direction, arrange, side, texts) => {
+            arrange();
+            for (const later of [1_000, 2_000, 3_000]) {
+                const replacedAt = Date.now() + later;
+                device.kept.set(`X|${replacedAt}`, { bookId: 'X', name: 'X', replacedAt, side: 'local', book: version(later, `kept ${later}`) });
+            }
+
+            await device.runSync(direction);
+            // The sync does not wait for its clean-up of the kept versions.
+            await new Promise(resolve => setTimeout(resolve));
+
+            expect(keptHere()).toEqual([['local', ['kept 2000']], ['local', ['kept 3000']], [side, texts]]);
         });
     });
 
@@ -284,8 +350,6 @@ describe('SyncReconciler over a Book both sides hold', () => {
     });
 
     describe('a Book deleted elsewhere', () => {
-        const kept = () => [...device.kept.values()].map(k => [k.side, textsOf(k.book)]);
-
         beforeEach(() => { cloud.files.set('tombstones/books/X/700', { text: '', meta: {}, modifiedAt: 700 }); });
 
         it('stays here, reported, while its version cannot be kept, and goes once it can', async () => {
@@ -299,28 +363,33 @@ describe('SyncReconciler over a Book both sides hold', () => {
 
             full.mockRestore();
             expect(await device.runSync()).toMatchObject({ deleted: 1, errors: [] });
-            expect([device.books.size, kept()]).toEqual([0, [['local', ['a']]]]);
+            expect([device.books.size, keptHere()]).toEqual([0, [['local', ['a']]]]);
         });
 
         it('is still here or kept when the app stops between the two writes', async () => {
             device.put(version(500, 'a'));
             device.setBaseline('X', { local: 500, remote: 500 });
-            let writes = 0;
-            const stopAfterFirst = () => { if (++writes > 1) throw new Error('stopped'); };
-            const { set } = device.kept;
-            const { delete: remove } = device.books;
-            const spies = [
-                vi.spyOn(device.kept, 'set').mockImplementation((key, value) => { stopAfterFirst(); return set.call(device.kept, key, value); }),
-                vi.spyOn(device.books, 'delete').mockImplementation(id => { stopAfterFirst(); return remove.call(device.books, id); }),
-            ];
 
-            await device.runSync();
+            await stoppedAfterOneWrite(() => device.runSync());
             expect(world.lost(['a'])).toEqual([]);
 
-            for (const spy of spies) spy.mockRestore();
             world.tick();
             await device.runSync();
-            expect([device.books.size, kept()]).toEqual([0, [['local', ['a']]]]);
+            expect([device.books.size, keptHere()]).toEqual([0, [['local', ['a']]]]);
+        });
+
+        it('is kept as stored by then, as a save that leaves the time alone changed it since the listing', async () => {
+            device.put(version(500, 'a'));
+            device.setBaseline('X', { local: 500, remote: 500 });
+            const list = cloud.list.bind(cloud);
+            cloud.list = async prefix => {
+                if (prefix.startsWith('tombstones/books')) device.put(version(500, 'a', 'unstamped'));
+                return list(prefix);
+            };
+
+            await device.runSync();
+
+            expect([device.books.size, keptHere()]).toEqual([0, [['local', ['a', 'unstamped']]]]);
         });
 
         it.each<[string, BookBaseline | undefined]>([
@@ -334,7 +403,16 @@ describe('SyncReconciler over a Book both sides hold', () => {
             expect(await device.runSync()).toMatchObject({ deleted: 2, errors: [] });
 
             expect([device.books.size, cloud.books()]).toEqual([0, []]);
-            expect(kept()).toEqual([['local', ['a', 'b']], ['remote', ['a', 'c']]]);
+            expect(keptHere()).toEqual([['local', ['a', 'b']], ['remote', ['a', 'c']]]);
+        });
+
+        it('has both kept when the one here has more though their times are the same, as after a save that leaves the time alone', async () => {
+            device.put(version(500, 'a', 'unstamped'));
+            cloud.putBook(version(500, 'a'));
+
+            expect(await device.runSync()).toMatchObject({ deleted: 2, errors: [] });
+
+            expect(keptHere()).toEqual([['local', ['a', 'unstamped']], ['remote', ['a']]]);
         });
 
         it('has the version last matched removed from the cloud without keeping it again', async () => {
@@ -343,7 +421,7 @@ describe('SyncReconciler over a Book both sides hold', () => {
 
             expect(await device.runSync()).toMatchObject({ deleted: 1, errors: [] });
 
-            expect([cloud.books(), kept()]).toEqual([[], []]);
+            expect([cloud.books(), keptHere()]).toEqual([[], []]);
         });
 
         it.each<[string, () => void]>([
@@ -364,7 +442,7 @@ describe('SyncReconciler over a Book both sides hold', () => {
 
             expect(await device.runSync()).toMatchObject({ deleted: 1, errors: [] });
 
-            expect([[...cloud.files.keys()], kept()]).toEqual([['tombstones/books/X/700'], []]);
+            expect([[...cloud.files.keys()], keptHere()]).toEqual([['tombstones/books/X/700'], []]);
         });
     });
 

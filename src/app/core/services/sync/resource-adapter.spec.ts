@@ -57,19 +57,19 @@ describe.each(CASES)('ResourceAdapter of %s, its conditional writes', (resource,
         registry = TestBed.inject(ResourceAdapterRegistry);
     });
 
-    it('writes the cloud body over the stored entity while it is still at the expected time, resolving both', async () => {
+    it('writes the cloud body over the stored entity while it is still at the expected time, and resolves it', async () => {
         rows.set('x', entity(100, 'here'));
 
         const applied = await registry.get(resource).applyRemoteOver(JSON.stringify(entity(200, 'cloud')), 100);
 
-        expect(applied).toEqual({ written: entity(200, 'cloud'), replaced: entity(100, 'here') });
+        expect(applied).toEqual(entity(200, 'cloud'));
         expect(rows.get('x')).toEqual(entity(200, 'cloud'));
     });
 
     it('writes the cloud body when nothing is stored and none was expected', async () => {
         const applied = await registry.get(resource).applyRemoteOver(JSON.stringify(entity(200, 'cloud')), null);
 
-        expect(applied).toEqual({ written: entity(200, 'cloud'), replaced: undefined });
+        expect(applied).toEqual(entity(200, 'cloud'));
     });
 
     it.each<[string, () => void, number | null]>([

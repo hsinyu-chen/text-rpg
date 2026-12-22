@@ -8,26 +8,15 @@ import { cleanBookForSync, cleanCollectionForSync } from './clean.util';
 
 export type SyncEntity = Book | Collection;
 
-/** What {@link ResourceAdapter.applyRemoteOver} stored: the entity written and the one it replaced, `undefined` when there was none. */
-export interface RemoteApplied {
-    readonly written: SyncEntity;
-    readonly replaced: SyncEntity | undefined;
-}
-
 /** Writes `entity` through `update` only while the stored row's `timeOf` is still `expected` (`null`: no row). */
 async function writeOver<T extends SyncEntity>(
     update: (id: string, next: (stored: T | undefined) => T | null) => Promise<RowUpdate<T>>,
     timeOf: (item: T) => number,
     entity: T,
     expected: number | null,
-): Promise<RemoteApplied | null> {
-    let replaced: T | undefined;
-    const result = await update(entity.id, stored => {
-        if ((stored ? timeOf(stored) : null) !== expected) return null;
-        replaced = stored;
-        return entity;
-    });
-    return result.written ? { written: result.written, replaced } : null;
+): Promise<T | null> {
+    const { written } = await update(entity.id, stored => ((stored ? timeOf(stored) : null) === expected ? entity : null));
+    return written;
 }
 
 /**
@@ -43,6 +32,7 @@ async function writeOver<T extends SyncEntity>(
  */
 export interface ResourceAdapter {
     list(): Promise<SyncEntity[]>;
+    get(id: string): Promise<SyncEntity | undefined>;
     save(item: SyncEntity): Promise<void>;
     delete(id: string): Promise<void>;
     /**
@@ -59,7 +49,7 @@ export interface ResourceAdapter {
      * {@link applyRemote} in one transaction with a check: writes only while the stored entity's
      * {@link timestampOf} is still `expected` (`null`: none is stored). Resolves `null`, writing nothing, otherwise.
      */
-    applyRemoteOver(json: string, expected: number | null): Promise<RemoteApplied | null>;
+    applyRemoteOver(json: string, expected: number | null): Promise<SyncEntity | null>;
     /** Deletes `id` in one transaction, only while its {@link timestampOf} is still `expected`; resolves the entity deleted, or `null`. */
     deleteOver(id: string, expected: number): Promise<SyncEntity | null>;
     /** Device-clock activity time: what names a Book's version to the sync, and what newer-wins compares for collections. 0 if missing. */
@@ -88,6 +78,7 @@ export class ResourceAdapterRegistry {
         const tsOf = (b: Book): number => b.lastActiveAt || 0;
         return {
             list: () => this.books.list(),
+            get: (id) => this.books.get(id),
             save: (b) => this.books.save(b as Book),
             delete: (id) => this.books.delete(id),
             serialize: (b) => {
@@ -109,6 +100,7 @@ export class ResourceAdapterRegistry {
         const tsOf = (c: Collection): number => c.updatedAt || 0;
         return {
             list: () => this.collections.list(),
+            get: (id) => this.collections.get(id),
             save: (c) => this.collections.save(c as Collection),
             delete: (id) => this.collections.delete(id),
             serialize: (c) => {

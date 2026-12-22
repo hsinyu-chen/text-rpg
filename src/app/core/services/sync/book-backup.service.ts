@@ -6,6 +6,8 @@ import { BookCopyService, withoutServerCache } from '../book-copy.service';
 import { CollectionService } from '../collection.service';
 import { BookRepository } from '../storage/book.repository';
 import { BookBackupRepository, bookBackupKey, parseBookBackupKey } from './book-backup.repository';
+import { holdsAllOf } from './book-containment';
+import { cleanBookForSync } from './clean.util';
 
 /** How many versions of one Book are kept, the newest ones. */
 export const BACKUPS_PER_BOOK = 3;
@@ -23,7 +25,7 @@ export interface BookBackupEntry {
 
 /**
  * The versions of Books that a sync on this device replaced or deleted, kept on this device: at most {@link BACKUPS_PER_BOOK}
- * per Book, for at most {@link BACKUP_MAX_AGE_DAYS} days.
+ * per Book, for at most {@link BACKUP_MAX_AGE_DAYS} days from its `replacedAt`.
  */
 @Injectable({ providedIn: 'root' })
 export class BookBackupService {
@@ -35,13 +37,14 @@ export class BookBackupService {
 
     /**
      * Keeps `book` as the version on `side` that a sync replaces or deletes now, then drops the versions beyond the limits;
-     * rejects only when the version is not stored. That version (`lastActiveAt`) of the Book takes one place however
-     * often it is kept, as by a sync that is retried after keeping it, and counts from the last time.
+     * rejects only when the version is not stored. One version takes one place however often it is kept, as by a sync
+     * that is retried after keeping it, and counts from the last time.
      */
     async keep(book: Book, side: BookBackupSide): Promise<void> {
-        let replacedAt = Date.now();
-        // A deletion can keep this device's version and the cloud's within one millisecond.
-        while (await this.holdsAnother(book, bookBackupKey(book.id, replacedAt))) replacedAt++;
+        // The limits drop the earliest, so it comes after every version of the Book kept before, also when the clock was set
+        // back or one sync keeps two in the same millisecond.
+        const keptBefore = (await this.backups.keys()).map(parseBookBackupKey).filter(kept => kept?.bookId === book.id);
+        const replacedAt = Math.max(Date.now(), ...keptBefore.map(kept => (kept?.replacedAt ?? 0) + 1));
         await this.backups.put({ bookId: book.id, name: book.name, replacedAt, side, book });
         try {
             await this.dropEarlier(book, bookBackupKey(book.id, replacedAt));
@@ -51,17 +54,15 @@ export class BookBackupService {
         }
     }
 
-    /** Whether `key` is taken by another version of `book`. */
-    private async holdsAnother(book: Book, key: string): Promise<boolean> {
-        const held = await this.backups.get(key);
-        return held !== undefined && held.book.lastActiveAt !== book.lastActiveAt;
-    }
-
-    /** Drops the version of `book` wherever it is kept but under `key`. */
+    /**
+     * Drops the version of `book` wherever it is kept but under `key`: one of the same `lastActiveAt` that `book` has all
+     * of, as a save that leaves the time alone can add to a Book.
+     */
     private async dropEarlier(book: Book, key: string): Promise<void> {
         for (const other of await this.backups.keys()) {
             if (other === key || parseBookBackupKey(other)?.bookId !== book.id) continue;
-            if ((await this.backups.get(other))?.book.lastActiveAt === book.lastActiveAt) await this.backups.delete(other);
+            const kept = (await this.backups.get(other))?.book;
+            if (kept?.lastActiveAt === book.lastActiveAt && holdsAllOf(cleanBookForSync(book), cleanBookForSync(kept))) await this.backups.delete(other);
         }
     }
 

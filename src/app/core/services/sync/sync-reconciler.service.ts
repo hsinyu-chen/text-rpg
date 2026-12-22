@@ -77,7 +77,7 @@ void _RESOURCES_EXHAUSTIVE;
  * Sync reconciliation engine: writes this device's IndexedDB and the cloud.
  * Carries out the direction of each Book (`book-direction.ts`) and newer-wins
  * for collections, the tombstone two-phase apply, the drift self-heal loop,
- * and keeping the version of a Book its writes replace (BookBackupService).
+ * and keeping the version of a Book before its writes replace it (BookBackupService).
  * Stateless across runs except for the `selfHealedIds` per-process cap; the
  * baselines are the caller's.
  *
@@ -380,7 +380,7 @@ export class SyncReconciler {
                         round.conflicts.push({ id: tomb.id, name: local.name, local: localTime, cloud: null });
                     } else if (local) {
                         // Matching the baseline does not mean that this version still is anywhere else.
-                        if (resource === 'book') await this.backups.keep(local as Book, 'local');
+                        if (resource === 'book') await this.keepStored(tomb.id, localTime, null);
                         if (!await adapter.deleteOver(tomb.id, localTime)) {
                             console.log(`[Sync ${resource} ${tomb.id.slice(0, 8)}] changed here since the listing → tombstone not applied, judged again next sync`);
                             continue;
@@ -573,15 +573,15 @@ export class SyncReconciler {
     }
 
     /**
-     * Keeps this device's version of a Book that a download just replaced. Failing to keep it is reported
-     * and leaves that write as done: holding it back would keep this device on the old version.
+     * Keeps the version of Book `id` stored here at `expected` before `incoming`, or a deletion (`null`), replaces it, unless
+     * `incoming` has all of it; rejects when it is not kept. Read anew: a save that leaves the time alone may follow the listing.
      */
-    private async keepReplaced(book: Book, report: SyncReport): Promise<void> {
-        try {
-            await this.backups.keep(book, 'local');
-        } catch (e) {
-            this.fail(report, { resource: 'book', id: book.id, op: 'download' }, 'Failed to keep the replaced version', e);
-        }
+    private async keepStored(id: string, expected: number, incoming: Book | null): Promise<void> {
+        const adapter = this.adapters.get('book');
+        const stored = await adapter.get(id) as Book | undefined;
+        if (!stored || adapter.timestampOf(stored) !== expected) return;
+        if (incoming && holdsAllOf(incoming, cleanBookForSync(stored))) return;
+        await this.backups.keep(stored, 'local');
     }
 
     /** Keeps the cloud's version of Book `id`; rejects when it cannot be read or kept. A body that is no Book has nothing to keep. */
@@ -626,7 +626,7 @@ export class SyncReconciler {
 
     /**
      * Stores the body `json` of `remote` only while this device's entity is still at `expectedLocal` (`null`: none), as
-     * listed, and keeps the Book it replaced when the cloud's version lacks a part of it.
+     * listed, once the Book it replaces is kept when the cloud's version lacks a part of it.
      */
     private async applyDownload(
         round: Round, resource: SyncResource, remote: RemoteEntry, json: string, expectedLocal: number | null, report: SyncReport,
@@ -634,17 +634,14 @@ export class SyncReconciler {
         const { id, lastActiveAt: listedAt } = remote;
         try {
             const adapter = this.adapters.get(resource);
-            const applied = await adapter.applyRemoteOver(json, expectedLocal);
-            if (!applied) {
+            if (resource === 'book' && expectedLocal !== null) await this.keepStored(id, expectedLocal, cleanBookForSync(JSON.parse(json)));
+            const written = await adapter.applyRemoteOver(json, expectedLocal);
+            if (!written) {
                 console.log(`[Sync ${resource} ${id.slice(0, 8)}] changed here since the listing → not downloaded, judged again next sync`);
                 return;
             }
-            const { written, replaced } = applied;
             report.downloaded++;
-            if (resource === 'book') {
-                round.downloadedBookIds.add(id);
-                if (replaced && !holdsAllOf(written as Book, cleanBookForSync(replaced))) await this.keepReplaced(replaced as Book, report);
-            }
+            if (resource === 'book') round.downloadedBookIds.add(id);
             this.baselineFor(round, resource)?.set(id, { local: adapter.timestampOf(written), remote: listedAt });
 
             // Self-heal: if the body's lastActiveAt differs from what list()

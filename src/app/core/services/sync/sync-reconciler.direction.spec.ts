@@ -91,6 +91,7 @@ function makeAdapters(): ResourceAdapterRegistry & { _books: Map<string, FakeBoo
     const empty = new Map<string, FakeBook>();
     const makeAdapter = (store: Map<string, FakeBook>): ResourceAdapter => ({
         list: async () => [...store.values()] as unknown as SyncEntity[],
+        get: async (id) => store.get(id) as unknown as SyncEntity | undefined,
         save: async (b) => { const fb = b as unknown as FakeBook; store.set(fb.id, fb); },
         delete: async (id) => { store.delete(id); },
         serialize: (b) => {
@@ -104,10 +105,9 @@ function makeAdapters(): ResourceAdapterRegistry & { _books: Map<string, FakeBoo
         },
         applyRemoteOver: async (json, expected) => {
             const fb = JSON.parse(json) as FakeBook;
-            const replaced = store.get(fb.id);
-            if ((replaced?.lastActiveAt ?? null) !== expected) return null;
+            if ((store.get(fb.id)?.lastActiveAt ?? null) !== expected) return null;
             store.set(fb.id, fb);
-            return { written: fb as unknown as SyncEntity, replaced: replaced as unknown as SyncEntity | undefined };
+            return fb as unknown as SyncEntity;
         },
         deleteOver: async (id, expected) => {
             const stored = store.get(id);
