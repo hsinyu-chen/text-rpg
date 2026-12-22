@@ -477,6 +477,52 @@ describe('SyncReconciler over a Book both sides hold', () => {
             }[fate]);
         });
 
+        it.each<[string, SyncDirection, BookBaseline | undefined, unknown[]]>([
+            ['keeps it first without a baseline', 'two-way', undefined, [['remote', ['a']]]],
+            ['keeps it first without a baseline', 'push-only', undefined, [['remote', ['a']]]],
+            ['does not keep the version last matched', 'two-way', { local: 500, remote: 600 }, []],
+        ])('%s, %s', async (_what, direction, known, kept) => {
+            cloud.putBook(version(600, 'a'));
+            device.pending.write('book', [{ id: 'X', deletedAt: AT }]);
+            if (known) device.setBaseline('X', known);
+
+            expect(await device.runSync(direction)).toMatchObject({ deleted: 1, errors: [] });
+
+            expect([cloud.books(), device.pending.read('book'), keptHere()]).toEqual([[], [], kept]);
+        });
+
+        it.each<[string, () => () => void]>([
+            ['cannot be read', () => {
+                cloud.beforeRead = async () => { throw new Error('failed'); };
+                return () => { cloud.beforeRead = null; };
+            }],
+            ['cannot be kept', () => {
+                const full = vi.spyOn(device.kept, 'set').mockImplementation(() => { throw new Error('failed'); });
+                return () => full.mockRestore();
+            }],
+            ...['{"id": "X", "mess', '{}', JSON.stringify({ ...version(600, 'of Y'), id: 'Y' })].map((text): [string, () => () => void] => [`is not this Book: ${text}`, () => {
+                const file = cloud.files.get('books/X.json')!;
+                const { text: own } = file;
+                file.text = text;
+                return () => { file.text = own; };
+            }]),
+        ])('waits, reported, while the cloud version without a baseline %s, and is carried out by a later sync', async (_what, breakIt) => {
+            cloud.putBook(version(600, 'a'));
+            const repair = breakIt();
+            const files = [...cloud.files.keys()];
+            device.pending.write('book', [{ id: 'X', deletedAt: AT }]);
+
+            const report = await device.runSync();
+
+            expect(report).toMatchObject({ deleted: 0, downloaded: 0, errors: [{ resource: 'book', id: 'X', op: 'delete' }] });
+            expect([[...cloud.files.keys()], device.books.size, device.pending.read('book')]).toEqual([files, 0, [{ id: 'X', deletedAt: AT }]]);
+
+            repair();
+            expect(await device.runSync()).toMatchObject({ deleted: 1, errors: [] });
+            expect([cloud.books(), device.pending.read('book')]).toEqual([[], []]);
+            expect(keptHere()).toContainEqual(['remote', ['a']]);
+        });
+
         it('writes the tombstone and leaves the queue when the cloud has nothing under the id, whatever the baseline', async () => {
             device.pending.write('book', [{ id: 'X', deletedAt: AT }]);
             device.setBaseline('X', { local: 1, remote: 1 });

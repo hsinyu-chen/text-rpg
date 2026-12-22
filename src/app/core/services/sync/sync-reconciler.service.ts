@@ -330,7 +330,18 @@ export class SyncReconciler {
             for (const entry of pending) {
                 let tombstoneWritten = false;
                 const remote = remoteById.get(entry.id);
-                const deletedAt = (baseline && remote && deletionTime(entry.deletedAt, remote.lastActiveAt, baseline.get(entry.id))) ?? entry.deletedAt;
+                const known = baseline?.get(entry.id);
+                const deletedAt = (baseline && remote && deletionTime(entry.deletedAt, remote.lastActiveAt, known)) ?? entry.deletedAt;
+                if (baseline && remote && !known) {
+                    // Without a baseline nothing tells whether this device has seen the version it deletes.
+                    try {
+                        if (!await this.keepCloudVersion(backend, entry.id)) throw new Error('The cloud version cannot be read as this Book');
+                    } catch (e) {
+                        this.fail(report, { resource, id: entry.id, op: 'delete' }, 'The cloud version is not kept, its deletion waits for the next sync', e);
+                        remaining.push(entry);
+                        continue;
+                    }
+                }
                 try {
                     await backend.writeTombstone(resource, entry.id, deletedAt);
                     tombstoneWritten = true;
@@ -637,16 +648,21 @@ export class SyncReconciler {
         await this.backups.keep(stored, 'local');
     }
 
-    /** Keeps the cloud's version of Book `id`; rejects when it cannot be read or kept. A body that is no Book has nothing to keep. */
-    private async keepCloudVersion(backend: SyncBackend, id: string): Promise<void> {
+    /**
+     * Keeps the cloud's version of Book `id`; rejects when it cannot be read or kept. A body that is no Book has nothing to
+     * keep; resolves whether what is there is Book `id`.
+     */
+    private async keepCloudVersion(backend: SyncBackend, id: string): Promise<boolean> {
         const json = await backend.read('book', id);
         let body: Partial<Book> | null;
         try {
             body = JSON.parse(json);
         } catch {
-            return;
+            return false;
         }
-        if (Array.isArray(body?.messages) || Array.isArray(body?.files)) await this.backups.keep({ ...cleanBookForSync(body), id }, 'remote');
+        if (!Array.isArray(body?.messages) && !Array.isArray(body?.files)) return false;
+        await this.backups.keep({ ...cleanBookForSync(body), id }, 'remote');
+        return body.id === id;
     }
 
     /** The round's baselines for `resource`: Books only, collections staying newer-wins. */

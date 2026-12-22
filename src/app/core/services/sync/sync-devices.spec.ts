@@ -323,6 +323,19 @@ describe('Books on several devices', () => {
             expect(p.a.notices).toEqual([]);
         });
 
+        it('keeps the cloud version not seen of a Book the old build deleted, and deletes it', async () => {
+            const p = await start({ ...SEQUENCES[0], options: { a: { old: true }, b: { old: true } } }, false);
+            await turn(p, p.a, 'a2');
+            p.a.books.clear();
+            p.world.tick();
+            await p.b.remove('X');
+            for (const device of [p.a, p.b]) device.start();
+            for (const device of [p.b, p.a]) await device.runSync();
+
+            expect([p.a.books.size, p.b.books.size, p.cloud.books()]).toEqual([0, 0, []]);
+            expect(keptOf(p.b)).toEqual([['first', 'a2', 'kb']]);
+        });
+
         it('keeps the version of a Book deleted elsewhere', async () => {
             const p = await start({ ...SEQUENCES[0], options: { a: { old: true } } }, false);
             await p.a.play('X', 'a2');

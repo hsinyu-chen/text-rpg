@@ -151,7 +151,7 @@ function seedLocal(localBooks: Map<string, FakeBook>, b: FakeBook) {
 }
 
 function seedRemote(backend: ReturnType<typeof makeBackend>, b: FakeBook) {
-    backend._objects.book.set(b.id, { json: JSON.stringify(b), lastActiveAt: b.lastActiveAt });
+    backend._objects.book.set(b.id, { json: JSON.stringify({ ...b, messages: [] }), lastActiveAt: b.lastActiveAt });
 }
 
 function seedTomb(backend: ReturnType<typeof makeBackend>, id: string, deletedAt: number) {
