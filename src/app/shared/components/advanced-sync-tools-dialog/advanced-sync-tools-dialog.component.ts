@@ -206,7 +206,7 @@ export class AdvancedSyncToolsDialogComponent {
 
     async runForcePull() {
         const confirmed = await this.dialog.confirm(
-            this.t('forcePullDialogBody'),
+            this.t('forcePullDialogBody', this.backupLimits),
             this.t('forcePullDialogTitle'),
             this.t('forcePullDialogConfirmBtn'),
         );
@@ -268,7 +268,7 @@ export class AdvancedSyncToolsDialogComponent {
     async restore(s: SnapshotMeta) {
         const when = new Date(s.createdAt).toLocaleString();
         const confirmed = await this.dialog.confirm(
-            this.t('restoreSnapshotBody', { when, trigger: s.trigger }),
+            this.t('restoreSnapshotBody', { when, trigger: s.trigger, ...this.backupLimits }),
             this.t('restoreSnapshotTitle'),
             this.t('restoreSnapshotConfirmBtn'),
         );

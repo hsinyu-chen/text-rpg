@@ -84,7 +84,7 @@ describe('AdvancedSyncToolsDialogComponent', () => {
 
     describe.each<[string, 'forcePullAll' | 'restoreSnapshot', (dialog: AdvancedSyncToolsDialogComponent) => Promise<void>, string, string]>([
         ['a force pull', 'forcePullAll', dialog => dialog.runForcePull(), 'Force Pull done.', 'Force Pull had 1 error(s)'],
-        ['a restore', 'restoreSnapshot', dialog => dialog.restore(SNAPSHOT), 'Snapshot restored.', 'The cloud is restored, but this device had 1 error(s)'],
+        ['a restore', 'restoreSnapshot', dialog => dialog.restore(SNAPSHOT), 'Snapshot restored, on the cloud and on this device.', 'The cloud is restored, but this device had 1 error(s)'],
     ])('%s', (_what, method, run, done, failed) => {
         beforeEach(() => {
             confirm.mockResolvedValue(true);
@@ -99,6 +99,7 @@ describe('AdvancedSyncToolsDialogComponent', () => {
             await run(dialog);
             await settle();
 
+            expect(confirm.mock.calls[0][0]).toContain('(at most 3 versions per Book, for 14 days)');
             expect(snackBar.open).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(done), expect.any(String), { duration: expect.any(Number) });
             expect(overlay.textContent).toContain('1 version(s)');
         });
