@@ -108,6 +108,29 @@ describe('A turn and the session it was sent in', () => {
             expect(theOther()).toEqual(before);
         });
 
+        it('fails after the sync deleted its Book under it, and the next sync has the session leave the Book', async () => {
+            const before = theOther();
+            await other.create('Z', ['z']);
+            await deletedElsewhere();
+            let synced!: () => void;
+            const deleted = new Promise<void>(resolve => { synced = resolve; });
+            let turn!: Promise<void>;
+            // Z is downloaded once X is deleted, before the sync looks at the open Book.
+            world.cloud.beforeRead = async () => {
+                world.cloud.beforeRead = null;
+                await new Promise<void>(begun => { turn = playTurn(device, 'go', 'answer', { duringReply: () => { begun(); return deleted; }, failure: FAILURE }); });
+            };
+
+            await device.runSync();
+            synced();
+            await turn;
+            expect([device.books.has('X'), device.session.currentBookId(), device.status()]).toEqual([false, 'X', 'error']);
+
+            await device.runSync();
+            expect(device.session.currentBookId()).toBe('Z');
+            expect(theOther()).toEqual(before);
+        });
+
         it.each<[string, Error | undefined]>([['ends', undefined], ['fails', FAILURE]])('is not reloaded under when the sync at the start of the app downloaded the Book, and %s', async (_how, failure) => {
             await other.play('X', 'elsewhere');
             await other.runSync();

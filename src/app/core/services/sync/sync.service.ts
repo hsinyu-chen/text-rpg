@@ -58,7 +58,7 @@ export class SyncService {
     private readonly openBook = inject(OpenBookUse);
 
     /**
-     * Set when a sync downloaded a newer version of the active book and did not load it.
+     * Set when a sync, a force pull or a restore stored the cloud's version of the active book and did not load it.
      * The toast prompts the user to load it; we don't silently swap because
      * the user might be mid-typing.
      */
@@ -69,6 +69,9 @@ export class SyncService {
 
     /** The Books an automatic sync has named as left in conflict since the app started: a push-only one meets them again each time. */
     private readonly toldLeft = new Set<string>();
+
+    /** The open Book a sync or a force pull deleted and the session has not left yet, being in use: a later sync has it leave. */
+    private heldDeletion: string | null = null;
 
     private inFlight: { readonly run: ExclusiveRun; readonly promise: Promise<unknown> } | null = null;
 
@@ -201,7 +204,8 @@ export class SyncService {
     /**
      * After a sync: if the active book was deleted because another device
      * deleted it, switch to the most-recently-active remaining book (or clear
-     * the session), unless a turn, the file agent or a save runs on it. If it
+     * the session), or leave that to the next sync while it is in use. A Book
+     * deleted in another tab is not left: this session may be all there is of it. If it
      * was downloaded but not deleted, silently reload it on boot while it is
      * not in use, the unload keeping the session as a copy only when it
      * holds a message the download lacks; otherwise surface a toast — we
@@ -214,10 +218,12 @@ export class SyncService {
         openBook: OpenBookUpdate
     ): Promise<void> {
         const currentId = this.session.currentBookId();
+        const held = currentId !== null && this.heldDeletion === currentId && !await this.books.get(currentId);
+        if (!held) this.heldDeletion = null;
         if (!currentId) return;
 
-        if (deletedBookIds.has(currentId)) {
-            await this.showStored(currentId);
+        if (held || deletedBookIds.has(currentId)) {
+            await this.leaveDeleted(currentId, () => !this.openBook.isInUse());
             return;
         }
 
@@ -226,13 +232,20 @@ export class SyncService {
                 console.log(`[SyncService] Post-sync: silent reload of active book ${currentId}`);
                 await this.session.loadBook(currentId, true);
             } else {
-                const remote = await this.books.get(currentId);
-                this.remoteUpdateAvailable.set({
-                    bookId: currentId,
-                    remoteModifiedAt: remote?.lastActiveAt ?? Date.now()
-                });
+                await this.offerStored(currentId);
             }
         }
+    }
+
+    /** Noted as held until the session has left `bookId`, so that a failure is made up for too. */
+    private async leaveDeleted(bookId: string, allowed: () => boolean): Promise<void> {
+        this.heldDeletion = bookId;
+        if (!await this.session.followStored(bookId, allowed)) this.heldDeletion = null;
+    }
+
+    private async offerStored(bookId: string): Promise<void> {
+        const stored = await this.books.get(bookId);
+        this.remoteUpdateAvailable.set({ bookId, remoteModifiedAt: stored?.lastActiveAt ?? Date.now() });
     }
 
     /**
@@ -267,7 +280,8 @@ export class SyncService {
      * and is an error in the report. The open session is saved into its Book
      * before anything else, a failure there rejecting with nothing changed, and
      * reloaded if its Book either disappeared or was overwritten, unless another
-     * one is open by then or something runs on it.
+     * one is open by then or something runs on it: then the cloud's version is
+     * offered, and a Book that disappeared is left by the next sync.
      * Automatic syncs triggered before it succeeds are dropped.
      *
      * @param opts.skipSnapshot If false (default), build a `forcePull`
@@ -306,13 +320,15 @@ export class SyncService {
 
         await this.collections.load();
 
-        if (activeBookId && (activeBookGone || activeBookOverwritten)) await this.showStored(activeBookId);
+        const free = () => !this.openBook.isRunning();
+        if (activeBookId && activeBookGone) {
+            await this.leaveDeleted(activeBookId, free);
+        } else if (activeBookId && activeBookOverwritten) {
+            this.heldDeletion = null;
+            if (await this.session.followStored(activeBookId, free)) await this.offerStored(activeBookId);
+        }
 
         return report;
-    }
-
-    private showStored(bookId: string): Promise<void> {
-        return this.session.followStored(bookId, () => !this.openBook.isRunning());
     }
 
     /**

@@ -614,18 +614,20 @@ export class SessionService {
     /**
      * Has the session show what is stored after a sync wrote or deleted its Book `bookId`, without saving it: that Book,
      * or the most recently active one, or none, when it is gone. Runs once every earlier switch and save has settled,
-     * and only while `bookId` is still the current Book and `allowed()` holds then.
+     * and only while `bookId` is still the current Book and `allowed()` holds then. Resolves whether only `allowed()`
+     * held it back.
      */
-    followStored(bookId: string, allowed: () => boolean): Promise<void> {
+    followStored(bookId: string, allowed: () => boolean): Promise<boolean> {
         return this.serial(async () => {
             const target = await this.books.get(bookId) ?? await this.latestBook();
-            if (this.currentBookId() !== bookId) return;
+            if (this.currentBookId() !== bookId) return false;
             if (!allowed()) {
                 console.log(`[SessionService] Book ${bookId} is in use; the session stays as it is.`);
-                return;
+                return true;
             }
             if (target) await this.load(target.id, null);
             else await this.unload(null);
+            return false;
         });
     }
 

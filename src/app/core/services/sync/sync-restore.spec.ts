@@ -74,6 +74,53 @@ describe('Restoring a snapshot and forcing a pull', () => {
             expect(a.session.currentBookId()).toBe('Z');
         });
 
+        it('offers the version of the open Book it stored while the file agent runs', async () => {
+            await a.open('X');
+            await a.play('X', 'unsent');
+            a.agentRuns = true;
+
+            await run(a);
+
+            expect(a.sync.remoteUpdateAvailable()).toEqual({ bookId: 'X', remoteModifiedAt: a.book('X').lastActiveAt });
+            expect([a.texts('X'), a.session.currentBookId()]).toEqual([['first', 'kb'], 'X']);
+        });
+
+        it('has the next sync leave an open Book only here that it deleted while the file agent ran', async () => {
+            await a.create('only', ['only here']);
+            await a.open('only');
+            a.agentRuns = true;
+            await run(a);
+            expect([a.books.has('only'), a.session.currentBookId(), a.sync.remoteUpdateAvailable()]).toEqual([false, 'only', null]);
+
+            a.agentRuns = false;
+            await a.runSync();
+
+            expect(a.session.currentBookId()).toBe('X');
+        });
+
+        it('stays on a Book it brought back after a sync deleted it, when that is deleted in another tab', async () => {
+            await a.open('X');
+            await b.remove('X');
+            await b.runSync();
+            await b.create('Z', ['z']);
+            await b.runSync();
+            cloud.beforeRead = async () => {
+                cloud.beforeRead = null;
+                a.dialogOpen = true;
+            };
+            await a.runSync();
+            expect([a.books.has('X'), a.session.currentBookId()]).toEqual([false, 'X']);
+            a.dialogOpen = false;
+            cloud.putBook(buildBook('X', { lastActiveAt: await a.act(() => Date.now()), messages: [{ id: 'back', role: 'model', content: 'back' }] }));
+
+            await run(a);
+            expect(a.session.currentBookId()).toBe('X');
+            await a.remove('X');
+            await a.runSync();
+
+            expect(a.session.currentBookId()).toBe('X');
+        });
+
         it('shows the Book it replaced also while a dialog is open', async () => {
             await a.open('X');
             await a.play('X', 'unsent');

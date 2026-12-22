@@ -28,10 +28,10 @@ function reconciled(downloaded: string[], conflicts: BookConflict[] = []) {
 
 describe('SyncService and the current Book', () => {
     const session = {
-        currentBookId: signal<string | null>('b1'), loadBook: vi.fn(async () => undefined), followStored: vi.fn<SessionService['followStored']>(async () => undefined),
+        currentBookId: signal<string | null>('b1'), loadBook: vi.fn(async () => undefined), followStored: vi.fn<SessionService['followStored']>(async () => false),
         saveCurrentSessionToBook: vi.fn(async () => undefined),
     };
-    const books = { get: vi.fn(async () => ({ lastActiveAt: 7 })), list: vi.fn(async () => []) };
+    const books = { get: vi.fn(async (): Promise<{ lastActiveAt: number } | undefined> => ({ lastActiveAt: 7 })), list: vi.fn(async () => []) };
     const reconciler = { reconcileAll: vi.fn(), forcePushAll: vi.fn(), forcePullAll: vi.fn() };
     const resolver = { resolve: vi.fn<SyncConflictResolver['resolve']>() };
     const backend = { id: 's3', authenticate: vi.fn(async () => undefined) };
@@ -176,6 +176,17 @@ describe('SyncService and the current Book', () => {
 
         expect(session.loadBook).not.toHaveBeenCalled();
         expect(sync.remoteUpdateAvailable()).toEqual({ bookId: 'b1', remoteModifiedAt: 7 });
+    });
+
+    it('leaves a current Book it deleted at the next sync when leaving it failed', async () => {
+        reconciler.reconcileAll.mockResolvedValue(reconciled([])).mockResolvedValueOnce({ ...reconciled([]), deletedBookIds: new Set(['b1']) });
+        session.followStored.mockRejectedValueOnce(new Error('idb down'));
+        await expect(sync.syncAll()).rejects.toThrow('idb down');
+
+        books.get.mockResolvedValueOnce(undefined);
+        await sync.syncAll();
+
+        expect(session.followStored).toHaveBeenCalledTimes(2);
     });
 
     it('tells the sync that only the current Book is in use', async () => {

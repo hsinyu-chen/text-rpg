@@ -302,6 +302,40 @@ describe('Books on several devices', () => {
             expect([p.b.session.currentBookId(), p.b.books.has('X')]).toEqual(['other', false]);
         });
 
+        it('stays while a dialog opened after the sync deleted it is open, and goes with the first sync after that', async () => {
+            const p = await start(SEQUENCES[0], false);
+            await p.b.open('X');
+            await p.a.create('other', ['elsewhere']);
+            await p.a.remove('X');
+            await p.a.runSync();
+            p.cloud.beforeRead = async () => { p.b.dialogOpen = true; };
+
+            for (let i = 0; i < 2; i++) {
+                await p.b.runSync();
+                expect([p.b.session.currentBookId(), p.b.books.has('X')]).toEqual(['X', false]);
+            }
+
+            p.b.dialogOpen = false;
+            await p.b.runSync();
+            expect(p.b.session.currentBookId()).toBe('other');
+        });
+
+        it('stays when it was deleted in another tab here, and its next turn makes a copy of all of it', async () => {
+            const p = await start(SEQUENCES[0], false);
+            await p.a.create('other', ['here']);
+            await p.a.open('X');
+            p.a.type('stopped');
+            await p.a.remove('X');
+
+            for (let i = 0; i < 2; i++) await p.a.runSync();
+            expect(p.a.session.currentBookId()).toBe('X');
+
+            await p.a.play('X', 'next');
+            const copyId = p.a.session.currentBookId()!;
+            expect(copyId).not.toBe('X');
+            expect(p.a.texts(copyId)).toEqual(['first', 'stopped', 'next', 'kb']);
+        });
+
         it('goes on in the copy while in use when it was deleted elsewhere with a turn not uploaded', async () => {
             const p = await start(SEQUENCES[0], false);
             await p.a.open('X');

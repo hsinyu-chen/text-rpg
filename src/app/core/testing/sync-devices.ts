@@ -336,6 +336,8 @@ export class SyncDevice {
     readonly errors: string[] = [];
     /** What a turn in the session does not tell: a dialog is open. */
     dialogOpen = false;
+    /** The file agent runs. */
+    agentRuns = false;
     direction: SyncDirection;
     cloud: FakeBlobStore;
     private readonly skew: number;
@@ -356,7 +358,8 @@ export class SyncDevice {
             { provide: SyncReconciler, useClass: old ? TimeOnlyReconciler : SyncReconciler },
             { provide: KVStore, useValue: this.kv },
             { provide: OpenBookUse, useValue: {
-                isRunning: () => this.status() === 'generating', isInUse: () => this.dialogOpen || this.status() === 'generating',
+                isRunning: () => this.agentRuns || this.status() === 'generating',
+                isInUse: () => this.dialogOpen || this.agentRuns || this.status() === 'generating',
             } },
             { provide: BookRepository, useValue: bookRepositoryOver(this.books) },
             { provide: CollectionRepository, useValue: rowsOver(this.collections, cleanCollectionForSync) },
