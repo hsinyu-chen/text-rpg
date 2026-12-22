@@ -320,7 +320,7 @@ export class SyncReconciler {
             // post-delete edit on another device; a Book's is moved only as
             // far as the version it deletes (`deletionTime`).
             const pending = this.tombstones.read(resource);
-            const remaining: PendingDeletion[] = [];
+            const settled: PendingDeletion[] = [];
             // Pre-seed with every pending id so the main loop won't resurrect
             // them even if writeTombstone fails — local already removed the
             // entity at delete-time, so a "remote-only → download" path would
@@ -338,7 +338,6 @@ export class SyncReconciler {
                         if (!await this.keepCloudVersion(backend, entry.id)) throw new Error('The cloud version cannot be read as this Book');
                     } catch (e) {
                         this.fail(report, { resource, id: entry.id, op: 'delete' }, 'The cloud version is not kept, its deletion waits for the next sync', e);
-                        remaining.push(entry);
                         continue;
                     }
                 }
@@ -363,11 +362,9 @@ export class SyncReconciler {
                     }
                 }
 
-                if (!tombstoneWritten || !removeOk) {
-                    remaining.push(entry);
-                }
+                if (tombstoneWritten && removeOk) settled.push(entry);
             }
-            this.tombstones.write(resource, remaining);
+            this.tombstones.settle(resource, settled);
         }
 
         // Apply remote tombstones. Skipped in `push-only` — cloud's delete
@@ -509,14 +506,13 @@ export class SyncReconciler {
      * a pull-only sync downloads that version, which would make it a seen one for the next sync that deletes.
      */
     private dropSparedDeletions(remoteById: ReadonlyMap<string, RemoteEntry>, baseline: SyncBaseline): void {
-        const pending = this.tombstones.read('book');
-        const kept = pending.filter(({ id, deletedAt }) => {
+        const spared = this.tombstones.read('book').filter(({ id, deletedAt }) => {
             const remote = remoteById.get(id);
-            return !remote || deletionTime(deletedAt, remote.lastActiveAt, baseline.get(id)) !== null;
+            return remote && deletionTime(deletedAt, remote.lastActiveAt, baseline.get(id)) === null;
         });
-        if (kept.length === pending.length) return;
-        console.warn(`[Sync book] ${pending.length - kept.length} deletion(s) not carried out: the cloud has a version this device has not seen`);
-        this.tombstones.write('book', kept);
+        if (spared.length === 0) return;
+        console.warn(`[Sync book] ${spared.length} deletion(s) not carried out: the cloud has a version this device has not seen`);
+        this.tombstones.settle('book', spared);
     }
 
     /** Moves a Book both sides hold the way `book-direction.ts` judges it; a cloud version it cannot read moves nothing. */

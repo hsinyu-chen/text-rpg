@@ -523,6 +523,47 @@ describe('SyncReconciler over a Book both sides hold', () => {
             expect(keptHere()).toContainEqual(['remote', ['a']]);
         });
 
+        describe('made while a sync carries out another one', () => {
+            /** Runs `meanwhile` right before the sync's next removal in the cloud. */
+            const atNextRemoval = (meanwhile: () => Promise<void> | void) => {
+                const remove = cloud.remove.bind(cloud);
+                vi.spyOn(cloud, 'remove').mockImplementationOnce(async path => {
+                    await meanwhile();
+                    await remove(path);
+                });
+            };
+
+            it.each<SyncDirection>(['two-way', 'push-only'])('stays, and the Book is still deleted after the next one, %s', async direction => {
+                for (const id of ['X', 'Y', 'Z']) await device.create(id, [id]);
+                await device.runSync();
+                await device.play('X', 'not uploaded');
+                world.tick();
+                await device.remove('Y');
+                atNextRemoval(async () => { for (const id of ['X', 'Z']) await device.remove(id); });
+
+                await device.runSync(direction);
+                expect(device.pending.read('book').map(p => p.id)).toEqual(['X', 'Z']);
+
+                world.tick();
+                for (let i = 0; i < 2; i++) await device.runSync(direction);
+                expect([device.books.size, cloud.books(), device.pending.read('book')]).toEqual([0, [], []]);
+            });
+
+            it('of the same Book stays with its own time', async () => {
+                cloud.putBook(version(600, 'a'));
+                device.setBaseline('X', { local: 500, remote: 600 });
+                device.pending.write('book', [{ id: 'X', deletedAt: AT }]);
+                const later = [{ id: 'X', deletedAt: AT + 5 }];
+                atNextRemoval(() => device.pending.write('book', later));
+
+                await device.runSync();
+                expect(device.pending.read('book')).toEqual(later);
+
+                await device.runSync();
+                expect(device.pending.read('book')).toEqual([]);
+            });
+        });
+
         it('writes the tombstone and leaves the queue when the cloud has nothing under the id, whatever the baseline', async () => {
             device.pending.write('book', [{ id: 'X', deletedAt: AT }]);
             device.setBaseline('X', { local: 1, remote: 1 });

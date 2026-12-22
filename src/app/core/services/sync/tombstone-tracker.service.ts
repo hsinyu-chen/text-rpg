@@ -99,10 +99,15 @@ export class SyncTombstoneTracker {
     }
 
     /**
-     * Replace the pending list. Used after a sync run to drop entries that
-     * were successfully propagated, keeping only those that still need
-     * retry (tombstone write or remote remove failed).
+     * Take `entries`, as a sync read them, out of the stored list. What was
+     * staged since stays: another id, or a later deletion of the same one.
      */
+    settle(resource: SyncResource, entries: readonly PendingDeletion[]): void {
+        const settled = new Map(entries.map(e => [e.id, e.deletedAt]));
+        this.write(resource, this.read(resource).filter(e => settled.get(e.id) !== e.deletedAt));
+    }
+
+    /** Replace the pending list; a sync takes out what it is done with through {@link settle}. */
     write(resource: SyncResource, entries: PendingDeletion[]): void {
         this.kv.set(PENDING_DELETIONS_KEY[resource], JSON.stringify(entries));
     }
