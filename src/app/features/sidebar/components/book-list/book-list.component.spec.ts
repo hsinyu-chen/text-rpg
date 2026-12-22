@@ -5,7 +5,7 @@ import { MatDialog } from '@angular/material/dialog';
 import { MatSnackBar } from '@angular/material/snack-bar';
 import { I18nService } from '@app/core/i18n';
 import type { Book, Collection } from '@app/core/models/types';
-import { AgentBookJumperService } from '@app/core/services/agent-hints/agent-book-jumper.service';
+import { AgentBookJumperService, type BookJumpRequest } from '@app/core/services/agent-hints/agent-book-jumper.service';
 import { CollectionService } from '@app/core/services/collection.service';
 import { CostService } from '@app/core/services/cost.service';
 import { DialogService } from '@app/core/services/dialog.service';
@@ -60,6 +60,7 @@ function setup(syncBackends: Partial<SyncBackendResolver> = { activeBackendLabel
         remove: vi.fn<(id: string) => Promise<void>>(async () => undefined),
         collections: signal<Collection[]>([]),
     };
+    const jumps = signal<BookJumpRequest | null>(null);
     const snackBar = { open: vi.fn() };
     const translate = (key: string, params?: Record<string, string | number>) => (params ? `${key} ${JSON.stringify(params)}` : key);
     TestBed.configureTestingModule({
@@ -71,7 +72,7 @@ function setup(syncBackends: Partial<SyncBackendResolver> = { activeBackendLabel
             { provide: BookRepository, useValue: { list: async () => [BOOK] } },
             { provide: CollectionService, useValue: collections },
             { provide: CostService, useValue: { displayCurrency: signal('USD'), displayRate: signal(1) } },
-            { provide: AgentBookJumperService, useValue: { request: signal(null) } },
+            { provide: AgentBookJumperService, useValue: { request: jumps } },
             { provide: GameEngineService, useValue: {} },
             { provide: GameStateService, useValue: {} },
             { provide: LLMProviderRegistryService, useValue: {} },
@@ -84,7 +85,7 @@ function setup(syncBackends: Partial<SyncBackendResolver> = { activeBackendLabel
     });
     const component = TestBed.runInInjectionContext(() => new BookListComponent());
     const reload = vi.spyOn(component, 'loadBooks').mockResolvedValue(undefined);
-    return { component, session, dialog, tombstones, collections, snackBar, reload };
+    return { component, session, dialog, tombstones, collections, jumps, snackBar, reload };
 }
 
 describe('BookListComponent — the sync source it names', () => {
@@ -142,6 +143,55 @@ describe('BookListComponent — deleting a collection', () => {
 
         expect(s.tombstones.track).not.toHaveBeenCalled();
         expect(s.dialog.alert).toHaveBeenCalledExactlyOnceWith('not empty');
+    });
+});
+
+describe('BookListComponent — a Book whose collection is not on this device', () => {
+    const root: Collection = { id: 'root', name: 'Root', createdAt: 1, updatedAt: 1 };
+    const tales: Collection = { id: 'c1', name: 'Tales', createdAt: 2, updatedAt: 2 };
+    const lost: Book = { ...BOOK, id: 'b2', collectionId: 'c1', createdAt: 2 };
+
+    async function setupLost() {
+        const s = setup();
+        // The constructor's load ends first, so that it does not replace the Books set here.
+        await new Promise<void>(resolve => setTimeout(resolve));
+        s.collections.collections.set([root]);
+        s.component.books.set([BOOK, lost]);
+        const listed = () => s.component.bookGroups().map(g => [g.collection.id, ...g.books.map(b => b.id)]);
+        return { ...s, listed };
+    }
+
+    it('is listed under the root one, as stored, until its own is there again', async () => {
+        const s = await setupLost();
+
+        expect(s.listed()).toEqual([['root', 'b2', 'b1']]);
+        expect(s.component.bookGroups()[0].books[0]).toBe(lost);
+
+        s.collections.collections.set([root, tales]);
+        expect(s.listed()).toEqual([['root', 'b1'], ['c1', 'b2']]);
+    });
+
+    it('has the root one marked and open while it is the open Book, then its own', async () => {
+        const s = await setupLost();
+        s.session.currentBookId.set('b2');
+
+        expect(s.component.activeCollectionId()).toBe('root');
+        expect(s.component.isExpanded('root')).toBe(true);
+
+        s.collections.collections.set([root, tales]);
+        expect(s.component.activeCollectionId()).toBe('c1');
+        expect(s.component.isExpanded('c1')).toBe(true);
+    });
+
+    it('is shown under the root one when a link leads to it', async () => {
+        const s = await setupLost();
+        s.component.toggleCollection('root');
+        expect(s.component.isExpanded('root')).toBe(false);
+
+        s.jumps.set({ kind: 'book', id: 'b2', action: null, tick: 1 });
+        TestBed.tick();
+
+        expect(s.component.isExpanded('root')).toBe(true);
     });
 });
 

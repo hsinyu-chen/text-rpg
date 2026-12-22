@@ -231,7 +231,7 @@ export class SyncReconciler {
         for (const id of onlyHere.book) {
             if (await this.removeOnlyHere('book', id, report) && id === activeBookId) activeBookGone = true;
         }
-        // After the Books: one that stays is listed only while its Collection is there. The root one is not in every cloud.
+        // After the Books: one that stays keeps its Collection. The root one is not in every cloud.
         const inUse = new Set([ROOT_COLLECTION_ID, ...(await this.adapters.get('book').list() as Book[]).map(b => b.collectionId)]);
         for (const id of onlyHere.collection) if (!inUse.has(id)) await this.removeOnlyHere('collection', id, report);
 

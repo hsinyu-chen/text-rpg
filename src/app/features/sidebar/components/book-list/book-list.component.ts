@@ -87,8 +87,15 @@ export class BookListComponent {
         const id = this.session.currentBookId();
         if (!id) return null;
         const book = this.books().find(b => b.id === id);
-        return book?.collectionId ?? null;
+        return book ? this.listedUnder(book) : null;
     });
+
+    private collectionIds = computed(() => new Set(this.collectionService.collections().map(c => c.id)));
+
+    /** The collection `book` is listed under: its own or, while this device does not have that one, the root one. */
+    private listedUnder(book: Book): string {
+        return this.collectionIds().has(book.collectionId) ? book.collectionId : ROOT_COLLECTION_ID;
+    }
 
     // Source must include bookId, not just collectionId — switching between two
     // books in the same collection has to reset too, otherwise a prior manual
@@ -108,7 +115,7 @@ export class BookListComponent {
         const allBooks = this.books();
         const byCollection = new Map<string, Book[]>();
         for (const b of allBooks) {
-            const cid = b.collectionId || ROOT_COLLECTION_ID;
+            const cid = this.listedUnder(b);
             const arr = byCollection.get(cid) || [];
             arr.push(b);
             byCollection.set(cid, arr);
@@ -229,7 +236,7 @@ export class BookListComponent {
             this.toastNotFound('book', bookId);
             return;
         }
-        const colId = book.collectionId || ROOT_COLLECTION_ID;
+        const colId = this.listedUnder(book);
         const needsExpand = !this.isExpanded(colId);
         if (needsExpand) this.expandedIds.set(new Set([colId]));
         // Wait for the signal write above to flush through change detection
