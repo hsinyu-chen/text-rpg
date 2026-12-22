@@ -30,6 +30,7 @@ function backend(id: SyncBackendId) {
         initAsync: vi.fn(async () => undefined),
         authenticate: vi.fn(async () => undefined),
         restoreSnapshot: vi.fn(async () => undefined),
+        writeSettings: vi.fn(async () => undefined),
     };
 }
 
@@ -64,6 +65,7 @@ describe('AutoSyncScheduler and SyncService', () => {
             await gate;
             return result;
         };
+        file.writeSettings.mockImplementation(() => reach('file settings', undefined));
         TestBed.configureTestingModule({
             providers: [
                 { provide: KVStore, useValue: kv },
@@ -275,6 +277,69 @@ describe('AutoSyncScheduler and SyncService', () => {
 
             expect(runs).toEqual(['file push-only']);
         });
+    });
+
+    describe('a manual sync asked for while an automatic one runs', () => {
+        it('joins it and shares its report when both go the same way', async () => {
+            const release = hold();
+            scheduler.schedule(true);
+            await settle();
+            const manual = sync.syncAll('push-only');
+            await settle();
+
+            release();
+
+            await expect(manual).resolves.toEqual({ uploaded: 0, downloaded: 0, deleted: 0, errors: [] });
+            await settle();
+            expect(runs).toEqual(['file push-only']);
+        });
+
+        it('runs after it when they go different ways', async () => {
+            const release = hold();
+            scheduler.schedule(true);
+            await settle();
+            const manual = sync.syncAll();
+            await settle();
+            expect(runs).toEqual(['file push-only']);
+
+            release();
+
+            await expect(manual).resolves.toEqual({ uploaded: 0, downloaded: 0, deleted: 0, errors: [] });
+            expect(runs).toEqual(['file push-only', 'file two-way']);
+        });
+
+        it('runs after it on the source chosen meanwhile, though both go the same way', async () => {
+            sync.setAutoSyncMode('file', 'two-way');
+            const release = hold();
+            scheduler.schedule(true);
+            await settle();
+            sync.setActiveBackend('s3');
+            const manual = sync.syncAll();
+            await settle();
+            expect(runs).toEqual(['file two-way']);
+
+            release();
+
+            await expect(manual).resolves.toEqual({ uploaded: 0, downloaded: 0, deleted: 0, errors: [] });
+            expect(runs).toEqual(['file two-way', 's3 two-way']);
+        });
+    });
+
+    it.each<[string, () => Promise<unknown>, string]>([
+        ['a force push', () => sync.forcePushAll({ skipSnapshot: true }), 'file force push'],
+        ['an upload of the settings', () => sync.uploadSettings('{}'), 'file settings'],
+    ])('a manual sync never joins %s, and runs after it', async (_case, start, first) => {
+        const release = hold();
+        void start();
+        await settle();
+        const manual = sync.syncAll();
+        await settle();
+        expect(runs).toEqual([first]);
+
+        release();
+
+        await expect(manual).resolves.toEqual({ uploaded: 0, downloaded: 0, deleted: 0, errors: [] });
+        expect(runs).toEqual([first, 'file two-way']);
     });
 
     describe('the sync at start-up', () => {

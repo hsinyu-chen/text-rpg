@@ -43,7 +43,7 @@ describe('SyncService and the current Book', () => {
                 { provide: SnapshotService, useValue: { registerBackendResolver: vi.fn(), runRetentionInBackground: vi.fn() } },
                 {
                     provide: SyncBackendResolver,
-                    useValue: { getActiveBackend: vi.fn(async () => backend) },
+                    useValue: { getActiveBackend: vi.fn(async () => backend), activeBackendId: () => 's3' },
                 },
                 {
                     provide: AutoSyncScheduler,

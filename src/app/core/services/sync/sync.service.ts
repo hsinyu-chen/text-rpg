@@ -22,6 +22,11 @@ export interface RemoteUpdateAvailable {
 /** What a sync does with a newer version of the open Book it downloaded: load it at once, or offer it to the user. */
 type OpenBookUpdate = 'reload' | 'offer';
 
+/** What the operation holding the exclusive slot says of itself: the source and direction of a sync, once it runs. */
+interface ExclusiveRun {
+    sync: { readonly source: SyncBackendId; readonly direction: SyncDirection } | null;
+}
+
 /**
  * Sync orchestration façade. Owns the public API surface (syncAll,
  * forcePush, forcePull, restoreSnapshot, settings/prompts blobs), the
@@ -50,7 +55,7 @@ export class SyncService {
      */
     remoteUpdateAvailable = signal<RemoteUpdateAvailable | null>(null);
 
-    private inFlight: { kind: 'sync' | 'forcePush' | 'forcePull' | 'restore' | 'auxiliary'; promise: Promise<unknown> } | null = null;
+    private inFlight: { readonly run: ExclusiveRun; readonly promise: Promise<unknown> } | null = null;
 
     constructor() {
         // PromptCloudSyncService and SnapshotService both stay out of the
@@ -108,16 +113,15 @@ export class SyncService {
     }
 
     /**
-     * Reconcile in the given direction (default `two-way`: collections first,
-     * then books, newer-wins). One-way variants (`pull-only` / `push-only`)
-     * see {@link SyncDirection} for delete semantics. Coalesces concurrent
-     * callers onto the same promise; if a force op is in flight, queues
-     * behind it (report types differ — can't share).
+     * Reconciles collections, then books, newer-wins, in the given direction ({@link SyncDirection}).
+     * Joins a running sync of the chosen source in the same direction and shares its report; queues behind anything else.
      */
     syncAll(direction: SyncDirection = 'two-way'): Promise<SyncReport> {
         const cur = this.inFlight;
-        if (cur?.kind === 'sync') return cur.promise as Promise<SyncReport>;
-        return this.runExclusive('sync', () => this.runSync(direction, 'offer'));
+        if (cur?.run.sync?.direction === direction && cur.run.sync.source === this.backends.activeBackendId()) {
+            return cur.promise as Promise<SyncReport>;
+        }
+        return this.runExclusive(run => this.runSync(direction, 'offer', run));
     }
 
     /**
@@ -125,22 +129,20 @@ export class SyncService {
      * It never joins a running sync, which may have read the Books before the save that triggered this one.
      */
     private runAuto(openBook: OpenBookUpdate): Promise<SyncReport | null> {
-        return this.runExclusive('sync', async () => {
+        return this.runExclusive(async run => {
             if (this.state.status() === 'generating') return null;
             const direction = this.scheduler.activeDirection();
-            return direction === null ? null : this.runSync(direction, openBook);
+            return direction === null ? null : this.runSync(direction, openBook, run);
         });
     }
 
-    private async runExclusive<T>(
-        kind: 'sync' | 'forcePush' | 'forcePull' | 'restore' | 'auxiliary',
-        fn: () => Promise<T>
-    ): Promise<T> {
+    private async runExclusive<T>(fn: (run: ExclusiveRun) => Promise<T>): Promise<T> {
         while (this.inFlight) {
             try { await this.inFlight.promise; } catch { /* prior op's caller handles */ }
         }
-        const promise = fn();
-        const slot = { kind, promise };
+        const run: ExclusiveRun = { sync: null };
+        const promise = fn(run);
+        const slot = { run, promise };
         this.inFlight = slot;
         try {
             return await promise;
@@ -149,7 +151,8 @@ export class SyncService {
         }
     }
 
-    private async runSync(direction: SyncDirection, openBook: OpenBookUpdate): Promise<SyncReport> {
+    private async runSync(direction: SyncDirection, openBook: OpenBookUpdate, run: ExclusiveRun): Promise<SyncReport> {
+        run.sync = { source: this.backends.activeBackendId(), direction };
         const backend = await this.backends.getActiveBackend();
         await backend.authenticate();
 
@@ -209,7 +212,7 @@ export class SyncService {
      * confirmation.
      */
     async forcePushAll(opts: { skipSnapshot?: boolean } = {}): Promise<ForcePushReport> {
-        return this.runExclusive('forcePush', async () => {
+        return this.runExclusive(async () => {
             if (!opts.skipSnapshot) {
                 await this.snapshot.createPreOpSnapshot('forcePush', 'cloud');
             }
@@ -233,7 +236,7 @@ export class SyncService {
      * raises `SnapshotPreOpError`.
      */
     async forcePullAll(opts: { skipSnapshot?: boolean } = {}): Promise<ForcePullReport> {
-        return this.runExclusive('forcePull', async () => {
+        return this.runExclusive(async () => {
             if (!opts.skipSnapshot) {
                 await this.snapshot.createPreOpSnapshot('forcePull', 'local', () => this.reconciler.collectLocalSnapshotPayload());
             }
@@ -283,10 +286,10 @@ export class SyncService {
      * Without this, two rapid push / pull clicks (or push concurrent with
      * an in-flight syncAll) race the GDrive `findXxxFileId` cache and can
      * leave duplicate `prompts.json` / `settings.json` orphans in appData.
-     * They don't coalesce under 'sync' kind — each call queues distinctly.
+     * They never join one another — each call queues distinctly.
      */
     async uploadSettings(content: string): Promise<void> {
-        return this.runExclusive('auxiliary', async () => {
+        return this.runExclusive(async () => {
             const backend = await this.backends.getActiveBackend();
             await backend.authenticate();
             await backend.writeSettings(content);
@@ -294,7 +297,7 @@ export class SyncService {
     }
 
     async downloadSettings(): Promise<string | null> {
-        return this.runExclusive('auxiliary', async () => {
+        return this.runExclusive(async () => {
             const backend = await this.backends.getActiveBackend();
             await backend.authenticate();
             return backend.readSettings();
@@ -302,11 +305,11 @@ export class SyncService {
     }
 
     async uploadPrompts(): Promise<{ exported: number }> {
-        return this.runExclusive('auxiliary', () => this.promptCloudSync.uploadPrompts());
+        return this.runExclusive(() => this.promptCloudSync.uploadPrompts());
     }
 
     async downloadPrompts(): Promise<{ imported: number }> {
-        return this.runExclusive('auxiliary', () => this.promptCloudSync.downloadPrompts());
+        return this.runExclusive(() => this.promptCloudSync.downloadPrompts());
     }
 
     /**
@@ -323,7 +326,7 @@ export class SyncService {
         snapshotId: string,
         opts: { skipPreRestoreSnapshot?: boolean } = {}
     ): Promise<void> {
-        return this.runExclusive('restore', async () => {
+        return this.runExclusive(async () => {
             try {
                 if (!opts.skipPreRestoreSnapshot) {
                     await this.snapshot.createPreOpSnapshot('preRestore', 'cloud');
