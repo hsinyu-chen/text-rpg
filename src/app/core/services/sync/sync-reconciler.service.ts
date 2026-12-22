@@ -379,16 +379,13 @@ export class SyncReconciler {
                         console.warn(`[Sync ${resource} ${tomb.id.slice(0, 8)}] deleted elsewhere, with changes here not uploaded → conflict (local=${localTime}, deletedAt=${tomb.deletedAt})`);
                         round.conflicts.push({ id: tomb.id, name: local.name, local: localTime, cloud: null });
                     } else if (local) {
-                        const deleted = await adapter.deleteOver(tomb.id, localTime);
-                        if (!deleted) {
+                        // Matching the baseline does not mean that this version still is anywhere else.
+                        if (resource === 'book') await this.backups.keep(local as Book, 'local');
+                        if (!await adapter.deleteOver(tomb.id, localTime)) {
                             console.log(`[Sync ${resource} ${tomb.id.slice(0, 8)}] changed here since the listing → tombstone not applied, judged again next sync`);
                             continue;
                         }
-                        if (resource === 'book') {
-                            round.deletedBookIds.add(tomb.id);
-                            // Matching the baseline does not mean that this version still is anywhere else.
-                            await this.keepReplaced(deleted as Book, 'delete', report);
-                        }
+                        if (resource === 'book') round.deletedBookIds.add(tomb.id);
                         localById.delete(tomb.id);
                         report.deleted++;
                     }
@@ -397,6 +394,7 @@ export class SyncReconciler {
                     // (tombstone-and-object both present) stays — next two-
                     // way sync from any device fixes it.
                     if (remote && direction === 'two-way') {
+                        if (resource === 'book' && known?.remote !== remoteTime) await this.keepCloudVersion(backend, tomb.id);
                         await backend.remove(resource, tomb.id);
                         remoteById.delete(tomb.id);
                         report.deleted++;
@@ -468,7 +466,8 @@ export class SyncReconciler {
             }
         }
 
-        baseline?.retainOnly(new Set([...localById.keys(), ...remoteById.keys()]));
+        // A deletion still waiting is judged by what this device had last matched, also after the cloud was emptied.
+        baseline?.retainOnly(new Set([...localById.keys(), ...remoteById.keys(), ...this.tombstones.read('book').map(p => p.id)]));
         return report;
     }
 
@@ -574,15 +573,27 @@ export class SyncReconciler {
     }
 
     /**
-     * Keeps this device's version of a Book that the sync just replaced or deleted. Failing to keep it is reported
+     * Keeps this device's version of a Book that a download just replaced. Failing to keep it is reported
      * and leaves that write as done: holding it back would keep this device on the old version.
      */
-    private async keepReplaced(book: Book, op: 'download' | 'delete', report: SyncReport): Promise<void> {
+    private async keepReplaced(book: Book, report: SyncReport): Promise<void> {
         try {
             await this.backups.keep(book, 'local');
         } catch (e) {
-            this.fail(report, { resource: 'book', id: book.id, op }, 'Failed to keep the replaced version', e);
+            this.fail(report, { resource: 'book', id: book.id, op: 'download' }, 'Failed to keep the replaced version', e);
         }
+    }
+
+    /** Keeps the cloud's version of Book `id`; rejects when it cannot be read or kept. A body that is no Book has nothing to keep. */
+    private async keepCloudVersion(backend: SyncBackend, id: string): Promise<void> {
+        const json = await backend.read('book', id);
+        let body: Partial<Book> | null;
+        try {
+            body = JSON.parse(json);
+        } catch {
+            return;
+        }
+        if (Array.isArray(body?.messages) || Array.isArray(body?.files)) await this.backups.keep({ ...cleanBookForSync(body), id }, 'remote');
     }
 
     /** The round's baselines for `resource`: Books only, collections staying newer-wins. */
@@ -632,7 +643,7 @@ export class SyncReconciler {
             report.downloaded++;
             if (resource === 'book') {
                 round.downloadedBookIds.add(id);
-                if (replaced && !holdsAllOf(written as Book, cleanBookForSync(replaced))) await this.keepReplaced(replaced as Book, 'download', report);
+                if (replaced && !holdsAllOf(written as Book, cleanBookForSync(replaced))) await this.keepReplaced(replaced as Book, report);
             }
             this.baselineFor(round, resource)?.set(id, { local: adapter.timestampOf(written), remote: listedAt });
 

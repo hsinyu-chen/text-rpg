@@ -117,6 +117,13 @@ describe('BookBackupService', () => {
         expect(keys()).toEqual([`b1|${NOW}`, `b1|${NOW + 1}`, `b2|${NOW - 10}`]);
     });
 
+    it('keeps two versions of one Book in the same millisecond', async () => {
+        await service.keep(book({ lastActiveAt: 7 }), 'local');
+        await service.keep(book({ lastActiveAt: 8 }), 'remote');
+
+        expect([...rows().values()]).toMatchObject([{ side: 'local', book: { lastActiveAt: 7 } }, { side: 'remote', book: { lastActiveAt: 8 } }]);
+    });
+
     describe('prune', () => {
         it('drops every version older than 14 days', async () => {
             seed('b1', NOW - 14 * DAY_MS - 1);

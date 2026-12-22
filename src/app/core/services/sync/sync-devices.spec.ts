@@ -436,6 +436,48 @@ describe('Books on several devices', () => {
         });
     });
 
+    describe('a version an old build uploads after another device deleted the Book, dated before the deletion', () => {
+        it.each<[string, DeviceOptions, boolean, (b: SyncDevice, when: 'before' | 'after') => Promise<void>, readonly string[]]>([
+            ['played before the deletion', {}, false, async (b, when) => { if (when === 'before') await b.play('X', 'b2'); }, ['first', 'b2', 'kb']],
+            ['played before it, the removal in the cloud failing at first', {}, true, async (b, when) => { if (when === 'before') await b.play('X', 'b2'); }, ['first', 'b2', 'kb']],
+            ['its answer regenerated after it, on a slower clock', { skew: -100 }, false, async (b, when) => { if (when === 'after') await b.regenerate('X', 'b2'); }, ['b2', 'kb']],
+        ])('is kept on the device that removes it from the cloud: %s', async (_name, options, removalFails, play, version) => {
+            const p = await start({ ...SEQUENCES[0], options: { b: { ...options, old: true } } }, false);
+            await play(p.b, 'before');
+            p.world.tick();
+            await p.a.remove('X');
+            if (removalFails) vi.spyOn(p.cloud, 'remove').mockRejectedValueOnce(new Error('offline'));
+            await p.a.runSync('push-only');
+            p.world.tick();
+            await play(p.b, 'after');
+            await p.b.runSync('push-only');
+            await p.b.runSync('pull-only');
+            expect([p.b.books.size, p.cloud.books().map(textsOf)]).toEqual([0, [version]]);
+
+            await p.a.runSync();
+
+            expect([p.a.books.size, p.cloud.books(), p.a.pending.read('book')]).toEqual([0, [], []]);
+            expect([...p.a.kept.values()].map(k => [k.side, textsOf(k.book)])).toEqual([['remote', version]]);
+        });
+    });
+
+    it.each<[string, boolean]>([['a pull-only sync', true], ['a two-way sync whose tombstone fails', false]])(
+        'a deletion waiting while the cloud was empty still spares a version not seen, after %s', async (_name, pullOnly) => {
+            const p = await start({ ...SEQUENCES[0], options: { b: { old: true } } }, false);
+            await p.b.play('X', 'b2');
+            p.world.tick();
+            await p.a.remove('X');
+            p.cloud.files.clear();
+            if (!pullOnly) vi.spyOn(p.cloud, 'write').mockRejectedValueOnce(new Error('offline'));
+            await p.a.runSync(pullOnly ? 'pull-only' : 'two-way');
+            expect(p.a.pending.read('book')).toHaveLength(1);
+            await p.b.runSync('push-only');
+            for (const device of [p.a, p.b]) await device.runSync();
+
+            for (const device of [p.a, p.b]) expect(device.texts('X')).toEqual(['first', 'b2', 'kb']);
+        },
+    );
+
     describe('a Book deleted on this device', () => {
         it('S15: goes everywhere though the clock of the device that played it last is ahead', async () => {
             const p = await start({ ...SEQUENCES[0], options: { a: { skew: 500 } } }, false);

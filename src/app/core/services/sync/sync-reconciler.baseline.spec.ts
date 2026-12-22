@@ -283,6 +283,91 @@ describe('SyncReconciler over a Book both sides hold', () => {
         });
     });
 
+    describe('a Book deleted elsewhere', () => {
+        const kept = () => [...device.kept.values()].map(k => [k.side, textsOf(k.book)]);
+
+        beforeEach(() => { cloud.files.set('tombstones/books/X/700', { text: '', meta: {}, modifiedAt: 700 }); });
+
+        it('stays here, reported, while its version cannot be kept, and goes once it can', async () => {
+            device.put(version(500, 'a'));
+            device.setBaseline('X', { local: 500, remote: 500 });
+            const full = vi.spyOn(device.kept, 'set').mockImplementation(() => { throw new Error('full'); });
+
+            const report = await device.runSync();
+            expect(report).toMatchObject({ uploaded: 0, deleted: 0, errors: [{ resource: 'book', id: 'X', op: 'delete', message: 'full' }] });
+            expect([device.texts('X'), cloud.books()]).toEqual([['a'], []]);
+
+            full.mockRestore();
+            expect(await device.runSync()).toMatchObject({ deleted: 1, errors: [] });
+            expect([device.books.size, kept()]).toEqual([0, [['local', ['a']]]]);
+        });
+
+        it('is still here or kept when the app stops between the two writes', async () => {
+            device.put(version(500, 'a'));
+            device.setBaseline('X', { local: 500, remote: 500 });
+            let writes = 0;
+            const stopAfterFirst = () => { if (++writes > 1) throw new Error('stopped'); };
+            const { set } = device.kept;
+            const { delete: remove } = device.books;
+            const spies = [
+                vi.spyOn(device.kept, 'set').mockImplementation((key, value) => { stopAfterFirst(); return set.call(device.kept, key, value); }),
+                vi.spyOn(device.books, 'delete').mockImplementation(id => { stopAfterFirst(); return remove.call(device.books, id); }),
+            ];
+
+            await device.runSync();
+            expect(world.lost(['a'])).toEqual([]);
+
+            for (const spy of spies) spy.mockRestore();
+            world.tick();
+            await device.runSync();
+            expect([device.books.size, kept()]).toEqual([0, [['local', ['a']]]]);
+        });
+
+        it.each<[string, BookBaseline | undefined]>([
+            ['without a baseline', undefined],
+            ['with another version last matched', { local: 500, remote: 500 }],
+        ])('has the version in the cloud kept next to the one here, %s', async (_what, known) => {
+            device.put(version(500, 'a', 'b'));
+            cloud.putBook(version(600, 'a', 'c'));
+            if (known) device.setBaseline('X', known);
+
+            expect(await device.runSync()).toMatchObject({ deleted: 2, errors: [] });
+
+            expect([device.books.size, cloud.books()]).toEqual([0, []]);
+            expect(kept()).toEqual([['local', ['a', 'b']], ['remote', ['a', 'c']]]);
+        });
+
+        it('has the version last matched removed from the cloud without keeping it again', async () => {
+            cloud.putBook(version(600, 'a'));
+            device.setBaseline('X', { local: 500, remote: 600 });
+
+            expect(await device.runSync()).toMatchObject({ deleted: 1, errors: [] });
+
+            expect([cloud.books(), kept()]).toEqual([[], []]);
+        });
+
+        it.each<[string, () => void]>([
+            ['read', () => { cloud.beforeRead = async () => { throw new Error('failed'); }; }],
+            ['kept', () => { vi.spyOn(device.kept, 'set').mockImplementation(() => { throw new Error('failed'); }); }],
+        ])('stays in the cloud, reported, when the version there cannot be %s', async (_what, breakIt) => {
+            cloud.putBook(version(600, 'a', 'c'));
+            breakIt();
+
+            expect(await device.runSync()).toMatchObject({ deleted: 0, downloaded: 0, errors: [{ resource: 'book', id: 'X', op: 'delete', message: 'failed' }] });
+
+            expect([device.books.size, cloud.books().map(textsOf)]).toEqual([0, [['a', 'c']]]);
+        });
+
+        it.each(['{"id": "X", "mess', 'null', '"text"', '[]', '{}'])('is removed from the cloud when what is there is no Book: %s', async text => {
+            cloud.putBook(version(600, 'a'));
+            cloud.files.get('books/X.json')!.text = text;
+
+            expect(await device.runSync()).toMatchObject({ deleted: 1, errors: [] });
+
+            expect([[...cloud.files.keys()], kept()]).toEqual([['tombstones/books/X/700'], []]);
+        });
+    });
+
     describe('a pending deletion of a Book the cloud has', () => {
         type Fate = 'deleted' | 'spared' | 'queued';
         const AT = 1_000;

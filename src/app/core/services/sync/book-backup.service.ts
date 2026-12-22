@@ -34,12 +34,14 @@ export class BookBackupService {
     private readonly i18n = inject(I18nService);
 
     /**
-     * Keeps `book` as the version on `side` that a sync replaces now, then drops the versions beyond the limits;
+     * Keeps `book` as the version on `side` that a sync replaces or deletes now, then drops the versions beyond the limits;
      * rejects only when the version is not stored. That version (`lastActiveAt`) of the Book takes one place however
      * often it is kept, as by a sync that is retried after keeping it, and counts from the last time.
      */
     async keep(book: Book, side: BookBackupSide): Promise<void> {
-        const replacedAt = Date.now();
+        let replacedAt = Date.now();
+        // A deletion can keep this device's version and the cloud's within one millisecond.
+        while (await this.holdsAnother(book, bookBackupKey(book.id, replacedAt))) replacedAt++;
         await this.backups.put({ bookId: book.id, name: book.name, replacedAt, side, book });
         try {
             await this.dropEarlier(book, bookBackupKey(book.id, replacedAt));
@@ -47,6 +49,12 @@ export class BookBackupService {
         } catch (e) {
             console.error('[BookBackupService] Dropping the versions beyond the limits failed', e);
         }
+    }
+
+    /** Whether `key` is taken by another version of `book`. */
+    private async holdsAnother(book: Book, key: string): Promise<boolean> {
+        const held = await this.backups.get(key);
+        return held !== undefined && held.book.lastActiveAt !== book.lastActiveAt;
     }
 
     /** Drops the version of `book` wherever it is kept but under `key`. */
