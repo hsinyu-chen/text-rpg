@@ -432,7 +432,7 @@ export const en: TranslationDict = {
         snapshotFailed: 'Snapshot failed: ',
         forcePushFailed: 'Force Push failed: ',
         forcePullFailed: 'Force Pull failed: ',
-        restoreFailed: 'Restore failed: ',
+        restoreFailed: 'The restore stopped. The cloud may already be changed, so restore the snapshot again. Reason: ',
         snapshotDeleted: 'Snapshot deleted.',
         deleteFailed: 'Delete failed: ',
         failedUpdateNote: 'Failed to update note: ',

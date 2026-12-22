@@ -432,7 +432,7 @@ export const zhTW: TranslationDict = {
         snapshotFailed: '建立快照失敗：',
         forcePushFailed: '強制推送失敗：',
         forcePullFailed: '強制拉取失敗：',
-        restoreFailed: '還原失敗：',
+        restoreFailed: '還原已停止。雲端可能已經變更，請再還原一次這份快照。原因：',
         snapshotDeleted: '已刪除快照。',
         deleteFailed: '刪除失敗：',
         failedUpdateNote: '更新備註失敗：',

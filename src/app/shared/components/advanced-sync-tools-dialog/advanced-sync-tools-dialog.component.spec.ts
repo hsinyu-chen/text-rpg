@@ -140,6 +140,18 @@ describe('AdvancedSyncToolsDialogComponent', () => {
         expect(overlay.querySelector('.backend-tag')!.textContent!.trim()).toBe('Local Folder');
     });
 
+    it('says of a restore that stops that the cloud may already be changed, and why it stopped', async () => {
+        vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        confirm.mockResolvedValue(true);
+        sync.restoreSnapshot.mockRejectedValue(new Error('offline'));
+
+        await (await open()).restore(SNAPSHOT);
+
+        expect(snackBar.open.mock.calls.map(([text]) => text)).toEqual([
+            'The restore stopped. The cloud may already be changed, so restore the snapshot again. Reason: offline',
+        ]);
+    });
+
     it('tells of a list of snapshots that fails in their tab, not that there is none, and lists them on the next try', async () => {
         vi.spyOn(console, 'error').mockImplementation(() => undefined);
         listSnapshots.mockRejectedValueOnce(new Error('offline'));
