@@ -406,13 +406,13 @@ describe('SyncReconciler over a Book both sides hold', () => {
             expect(keptHere()).toEqual([['local', ['a', 'b']], ['remote', ['a', 'c']]]);
         });
 
-        it('has both kept when the one here has more though their times are the same, as after a save that leaves the time alone', async () => {
+        it('has the one with more kept of the two, here with a save that left the time alone', async () => {
             device.put(version(500, 'a', 'unstamped'));
             cloud.putBook(version(500, 'a'));
 
             expect(await device.runSync()).toMatchObject({ deleted: 2, errors: [] });
 
-            expect(keptHere()).toEqual([['local', ['a', 'unstamped']], ['remote', ['a']]]);
+            expect(keptHere()).toEqual([['local', ['a', 'unstamped']]]);
         });
 
         it('has the version last matched removed from the cloud without keeping it again', async () => {

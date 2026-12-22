@@ -27,6 +27,11 @@ function book(overrides: Partial<Book> = {}): Book {
     };
 }
 
+/** A version of Book `b1` with one message for each of `texts`. */
+function saying(...texts: string[]): Book {
+    return book({ messages: texts.map(text => ({ id: text, role: 'model', content: text })) });
+}
+
 describe('bookBackupKey', () => {
     it('names the Book and the time, and reads them back', () => {
         expect(bookBackupKey('b1', 1234)).toBe('b1|1234');
@@ -46,10 +51,15 @@ describe('BookBackupService', () => {
     const rows = () => origin.databases.get(DB)?.stores.get(STORE) ?? new Map<string, unknown>();
     const keys = () => [...rows().keys()].sort();
 
-    /** Stores a version of Book `bookId` replaced at `replacedAt`. */
+    /** What each kept version of Book `bookId` says, by key. */
+    const saidBy = (bookId = 'b1') => Object.fromEntries([...rows()]
+        .filter(([key]) => key.startsWith(`${bookId}|`))
+        .map(([key, backup]) => [key, (backup as BookBackup).book.messages.map(m => m.content).join()]));
+
+    /** Stores a version of Book `bookId` replaced at `replacedAt`, saying that time unless `kept` has messages. */
     function seed(bookId: string, replacedAt: number, kept: Partial<Book> = {}, side: BookBackupSide = 'local'): void {
         if (!origin.databases.has(DB)) origin.databases.set(DB, { version: 1, stores: new Map([[STORE, new Map()]]) });
-        const version = book({ id: bookId, name: `Name of ${bookId}`, ...kept });
+        const version = book({ messages: saying(`${replacedAt}`).messages, id: bookId, name: `Name of ${bookId}`, ...kept });
         const backup: BookBackup = { bookId, name: version.name, replacedAt, side, book: version };
         rows().set(bookBackupKey(bookId, replacedAt), backup);
     }
@@ -89,7 +99,7 @@ describe('BookBackupService', () => {
             for (const age of [30, 20, 10]) seed('b1', NOW - age);
             seed('b2', NOW - 40);
 
-            await service.keep(book({ lastActiveAt: 3 }), 'local');
+            await service.keep(saying('new'), 'local');
 
             expect(keys()).toEqual([`b1|${NOW - 10}`, `b1|${NOW - 20}`, `b1|${NOW}`, `b2|${NOW - 40}`].sort());
         });
@@ -97,10 +107,10 @@ describe('BookBackupService', () => {
         it('keeps a version though three others carry later times, also through a later clean-up', async () => {
             for (const later of [10, 20, 30]) seed('b1', NOW + later);
 
-            await service.keep(book({ lastActiveAt: 3 }), 'local');
+            await service.keep(saying('new'), 'local');
             await service.prune();
 
-            expect([...rows().values()]).toMatchObject([{ replacedAt: NOW + 20 }, { replacedAt: NOW + 30 }, { book: { lastActiveAt: 3 } }]);
+            expect(saidBy()).toEqual({ [`b1|${NOW + 20}`]: `${NOW + 20}`, [`b1|${NOW + 30}`]: `${NOW + 30}`, [`b1|${NOW + 31}`]: 'new' });
         });
 
         it('keeps a version, resolving, when dropping the older ones fails', async () => {
@@ -112,32 +122,73 @@ describe('BookBackupService', () => {
             expect(keys()).toEqual([`b1|${NOW}`]);
             expect(error).toHaveBeenCalledOnce();
         });
+
+        it('keeps two versions of one Book in the same millisecond', async () => {
+            await service.keep(saying('a'), 'local');
+            await service.keep(saying('b'), 'remote');
+
+            expect([...rows().values()]).toMatchObject([{ side: 'local', book: saying('a') }, { side: 'remote', book: saying('b') }]);
+        });
     });
 
-    it('keeps a version kept already as of now, in the one place, whichever side it came from', async () => {
-        seed('b1', NOW - 20, { lastActiveAt: 7 }, 'remote');
-        seed('b2', NOW - 10, { lastActiveAt: 8 });
+    describe('versions of one Book that contain one another', () => {
+        it('take one place, as of now, whatever their times and sides, leaving another Book\'s alone', async () => {
+            seed('b1', NOW - 20, { ...saying('a'), lastActiveAt: 7 }, 'remote');
+            seed('b2', NOW - 10, { messages: saying('a').messages });
 
-        for (let i = 0; i < 2; i++) await service.keep(book({ lastActiveAt: 7 }), 'local');
-        expect(keys()).toEqual([`b1|${NOW + 1}`, `b2|${NOW - 10}`]);
+            for (const lastActiveAt of [7, 8]) await service.keep({ ...saying('a'), lastActiveAt }, 'local');
 
-        vi.mocked(Date.now).mockReturnValue(NOW + 2);
-        await service.keep(book({ lastActiveAt: 8 }), 'local');
-        expect(keys()).toEqual([`b1|${NOW + 1}`, `b1|${NOW + 2}`, `b2|${NOW - 10}`]);
-    });
+            expect(saidBy()).toEqual({ [`b1|${NOW + 1}`]: 'a' });
+            expect(saidBy('b2')).toEqual({ [`b2|${NOW - 10}`]: 'a' });
+        });
 
-    it('drops a version of the same time kept before only when the new one has all of it', async () => {
-        const saying = (...texts: string[]) => book({ lastActiveAt: 7, messages: texts.map(text => ({ id: text, role: 'model' as const, content: text })) });
-        for (const texts of [['a'], ['a', 'b'], ['a'], ['a']]) await service.keep(saying(...texts), 'local');
+        it('leave the one with the most when it is kept last, older ones that it does not contain staying', async () => {
+            for (const [age, text] of [[30, 'a'], [20, 'b'], [10, 'c']] as const) seed('b1', NOW - age, saying(text));
 
-        expect([...rows().values()]).toMatchObject([{ book: { messages: [{ id: 'a' }, { id: 'b' }] } }, { book: { messages: [{ id: 'a' }] } }]);
-    });
+            await service.keep(saying('a', 'c', 'd'), 'local');
 
-    it('keeps two versions of one Book in the same millisecond', async () => {
-        await service.keep(book({ lastActiveAt: 7 }), 'local');
-        await service.keep(book({ lastActiveAt: 8 }), 'remote');
+            expect(saidBy()).toEqual({ [`b1|${NOW - 20}`]: 'b', [`b1|${NOW}`]: 'a,c,d' });
+        });
 
-        expect([...rows().values()]).toMatchObject([{ side: 'local', book: { lastActiveAt: 7 } }, { side: 'remote', book: { lastActiveAt: 8 } }]);
+        it('leave the one with the most when it was kept before, as of now, with its own name and side', async () => {
+            seed('b1', NOW - 30, { ...saying('a', 'b'), name: 'As it was' }, 'remote');
+            seed('b1', NOW - 20, saying('c'));
+
+            await service.keep(saying('a'), 'local');
+
+            expect(saidBy()).toEqual({ [`b1|${NOW - 20}`]: 'c', [`b1|${NOW}`]: 'a,b' });
+            expect(rows().get(`b1|${NOW}`)).toMatchObject({ name: 'As it was', side: 'remote', replacedAt: NOW });
+        });
+
+        it.each([[['a', 'ab', 'abc']], [['abc', 'ab', 'a']]])('leave the one with the most of several kept by an earlier build, stored as %s', async stored => {
+            stored.forEach((texts, i) => seed('b1', NOW - 30 + i, saying(...texts)));
+
+            await service.keep(saying('a'), 'local');
+
+            expect(saidBy()).toEqual({ [`b1|${NOW}`]: 'a,b,c' });
+        });
+
+        it('does not lose the one with the most to others kept after it again and again', async () => {
+            await service.keep(saying('a', 'b', 'unsent'), 'local');
+            for (let i = 0; i < 6; i++) for (const texts of [['a'], ['a', 'b']]) {
+                vi.mocked(Date.now).mockReturnValue(NOW + 10 * i);
+                await service.keep(saying(...texts), 'local');
+            }
+
+            expect(Object.values(saidBy())).toEqual(['a,b,unsent']);
+        });
+
+        it('all stay when the one with the most could not be stored anew', async () => {
+            seed('b1', NOW - 1, saying('a', 'b'));
+            vi.spyOn(console, 'error').mockImplementation(() => undefined);
+            const repository = TestBed.inject(BookBackupRepository);
+            const put = repository.put.bind(repository);
+            vi.spyOn(repository, 'put').mockImplementationOnce(put).mockRejectedValueOnce(new Error('full'));
+
+            await expect(service.keep(saying('a'), 'local')).resolves.toBeUndefined();
+
+            expect(saidBy()).toEqual({ [`b1|${NOW - 1}`]: 'a,b', [`b1|${NOW}`]: 'a' });
+        });
     });
 
     describe('prune', () => {

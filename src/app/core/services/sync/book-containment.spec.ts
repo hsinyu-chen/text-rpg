@@ -45,4 +45,12 @@ describe('holdsAllOf', () => {
         expect(holdsAllOf(book([], [file('a.md', 'new')]), book([], [file('a.md', 'old')]))).toBe(false);
         expect(holdsAllOf(book([], [file('a.md', 'a'), file('b.md', 'b')]), book([], [file('b.md', 'b')]))).toBe(true);
     });
+
+    it('holds neither way when one of the two has a damaged message or file, but for the same version', () => {
+        for (const damaged of [book([FULL, null as unknown as ChatMessage]), book([FULL], ['a.md' as unknown as Book['files'][number]])]) {
+            expect(holdsAllOf(damaged, book([FULL]))).toBe(false);
+            expect(holdsAllOf(book([FULL]), damaged)).toBe(false);
+            expect(holdsAllOf(damaged, structuredClone(damaged))).toBe(true);
+        }
+    });
 });

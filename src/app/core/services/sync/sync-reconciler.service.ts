@@ -8,7 +8,7 @@ import { errMsg } from './error.util';
 import { PendingDeletion, SyncTombstoneTracker } from './tombstone-tracker.service';
 import { ResourceAdapter, ResourceAdapterRegistry, SyncEntity } from './resource-adapter';
 import { BookBackupService } from './book-backup.service';
-import { holdsAllOf } from './book-containment';
+import { hasDamagedPart, holdsAllOf } from './book-containment';
 import { BookPair, deletionTime, judgeTimes, judgeVersions } from './book-direction';
 import { cleanBookForSync } from './clean.util';
 import type { SyncBaseline } from './sync-baseline.store';
@@ -532,7 +532,7 @@ export class SyncReconciler {
             return;
         }
 
-        if ([local, cloud].flatMap(b => [...b.messages, ...b.files]).some(part => part === null || typeof part !== 'object')) {
+        if (hasDamagedPart(local) || hasDamagedPart(cloud)) {
             this.fail(report, { resource: 'book', id, op: 'download' }, 'Neither side changed', new Error('One of the two versions has a damaged message or file'));
             return;
         }

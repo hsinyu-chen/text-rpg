@@ -11,8 +11,19 @@ function comparable(value: unknown): string {
     return empty ? '' : JSON.stringify(value);
 }
 
-/** Whether `holder` has every message and every KB file of `other` as `other` has it, so that `other` can be replaced by it unmissed. */
+/** Whether some message or file of `book` is not an object, so that nothing can be told of what it held. */
+export function hasDamagedPart(book: Book): boolean {
+    return [...book.messages, ...book.files].some(part => part === null || typeof part !== 'object');
+}
+
+/**
+ * Whether `holder` has every message and every KB file of `other` as `other` has it, so that `other` can be replaced by it
+ * unmissed. When either has a damaged part, only if both hold exactly the same.
+ */
 export function holdsAllOf(holder: Book, other: Book): boolean {
+    if (hasDamagedPart(holder) || hasDamagedPart(other)) {
+        return JSON.stringify([holder.messages, holder.files]) === JSON.stringify([other.messages, other.files]);
+    }
     const messages = new Map(holder.messages.map(m => [m.id, m]));
     const files = new Map(holder.files.map(f => [f.name, f.content]));
     return other.files.every(f => files.get(f.name) === f.content)

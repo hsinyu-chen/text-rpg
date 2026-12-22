@@ -1,5 +1,5 @@
 import { Injectable, inject } from '@angular/core';
-import type { BookBackupSide } from '../../models/book-backup.types';
+import type { BookBackup, BookBackupSide } from '../../models/book-backup.types';
 import { Book, ROOT_COLLECTION_ID } from '../../models/types';
 import { I18nService } from '../../i18n';
 import { BookCopyService, withoutServerCache } from '../book-copy.service';
@@ -37,17 +37,18 @@ export class BookBackupService {
 
     /**
      * Keeps `book` as the version on `side` that a sync replaces or deletes now, then drops the versions beyond the limits;
-     * rejects only when the version is not stored. One version takes one place however often it is kept, as by a sync
-     * that is retried after keeping it, and counts from the last time.
+     * rejects only when the version is not stored. Of versions of one Book that contain one another only the one with the
+     * most stays, counting from the last time any of them was kept, so a version met again and again takes one place.
      */
     async keep(book: Book, side: BookBackupSide): Promise<void> {
+        const earlier = (await this.backups.keys()).filter(key => parseBookBackupKey(key)?.bookId === book.id);
         // The limits drop the earliest, so it comes after every version of the Book kept before, also when the clock was set
         // back or one sync keeps two in the same millisecond.
-        const keptBefore = (await this.backups.keys()).map(parseBookBackupKey).filter(kept => kept?.bookId === book.id);
-        const replacedAt = Math.max(Date.now(), ...keptBefore.map(kept => (kept?.replacedAt ?? 0) + 1));
-        await this.backups.put({ bookId: book.id, name: book.name, replacedAt, side, book });
+        const replacedAt = Math.max(Date.now(), ...earlier.map(key => (parseBookBackupKey(key)?.replacedAt ?? 0) + 1));
+        const added: BookBackup = { bookId: book.id, name: book.name, replacedAt, side, book };
+        await this.backups.put(added);
         try {
-            await this.dropEarlier(book, bookBackupKey(book.id, replacedAt));
+            await this.dropContained(added, earlier);
             await this.prune();
         } catch (e) {
             console.error('[BookBackupService] Dropping the versions beyond the limits failed', e);
@@ -55,15 +56,15 @@ export class BookBackupService {
     }
 
     /**
-     * Drops the version of `book` wherever it is kept but under `key`: one of the same `lastActiveAt` that `book` has all
-     * of, as a save that leaves the time alone can add to a Book.
+     * Puts the version under `earlier` that has all of `added` and more, if any, in the place of `added`, then drops each
+     * one under `earlier` that the version there now has all of.
      */
-    private async dropEarlier(book: Book, key: string): Promise<void> {
-        for (const other of await this.backups.keys()) {
-            if (other === key || parseBookBackupKey(other)?.bookId !== book.id) continue;
-            const kept = (await this.backups.get(other))?.book;
-            if (kept?.lastActiveAt === book.lastActiveAt && holdsAllOf(cleanBookForSync(book), cleanBookForSync(kept))) await this.backups.delete(other);
-        }
+    private async dropContained(added: BookBackup, earlier: readonly string[]): Promise<void> {
+        const kept = await Promise.all(earlier.map(async key => ({ key, backup: await this.backups.get(key) })));
+        const holds = (a: BookBackup, b: BookBackup) => holdsAllOf(cleanBookForSync(a.book), cleanBookForSync(b.book));
+        const most = kept.reduce((held, { backup }) => (backup && holds(backup, held) && !holds(held, backup) ? backup : held), added);
+        if (most !== added) await this.backups.put({ ...most, replacedAt: added.replacedAt });
+        for (const { key, backup } of kept) if (backup && holds(most, backup)) await this.backups.delete(key);
     }
 
     /** Every kept version within the limits, newest first; those beyond them are dropped, as no sync may have run for long. */
