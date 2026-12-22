@@ -4,7 +4,7 @@ import { TestBed } from '@angular/core/testing';
 import { MatDialog } from '@angular/material/dialog';
 import { MatSnackBar } from '@angular/material/snack-bar';
 import { I18nService } from '@app/core/i18n';
-import type { Book } from '@app/core/models/types';
+import type { Book, Collection } from '@app/core/models/types';
 import { AgentBookJumperService } from '@app/core/services/agent-hints/agent-book-jumper.service';
 import { CollectionService } from '@app/core/services/collection.service';
 import { CostService } from '@app/core/services/cost.service';
@@ -55,6 +55,11 @@ function setup(syncBackends: Partial<SyncBackendResolver> = { activeBackendLabel
         alert: vi.fn<(message: string, title?: string) => Promise<void>>(async () => undefined),
     };
     const tombstones = { track: vi.fn() };
+    const collections = {
+        load: async () => undefined,
+        remove: vi.fn<(id: string) => Promise<void>>(async () => undefined),
+        collections: signal<Collection[]>([]),
+    };
     const snackBar = { open: vi.fn() };
     const translate = (key: string, params?: Record<string, string | number>) => (params ? `${key} ${JSON.stringify(params)}` : key);
     TestBed.configureTestingModule({
@@ -64,7 +69,7 @@ function setup(syncBackends: Partial<SyncBackendResolver> = { activeBackendLabel
             { provide: SyncTombstoneTracker, useValue: tombstones },
             { provide: I18nService, useValue: { translate } },
             { provide: BookRepository, useValue: { list: async () => [BOOK] } },
-            { provide: CollectionService, useValue: { load: async () => undefined, collections: signal([]) } },
+            { provide: CollectionService, useValue: collections },
             { provide: CostService, useValue: { displayCurrency: signal('USD'), displayRate: signal(1) } },
             { provide: AgentBookJumperService, useValue: { request: signal(null) } },
             { provide: GameEngineService, useValue: {} },
@@ -79,7 +84,7 @@ function setup(syncBackends: Partial<SyncBackendResolver> = { activeBackendLabel
     });
     const component = TestBed.runInInjectionContext(() => new BookListComponent());
     const reload = vi.spyOn(component, 'loadBooks').mockResolvedValue(undefined);
-    return { component, session, dialog, tombstones, snackBar, reload };
+    return { component, session, dialog, tombstones, collections, snackBar, reload };
 }
 
 describe('BookListComponent — the sync source it names', () => {
@@ -114,6 +119,29 @@ describe('BookListComponent — deleting a Book', () => {
             expect(s.session.deleteBook).not.toHaveBeenCalled();
             expect(s.reload).not.toHaveBeenCalled();
         });
+    });
+});
+
+describe('BookListComponent — deleting a collection', () => {
+    const collection: Collection = { id: 'c1', name: 'Tales', createdAt: 1, updatedAt: 1 };
+
+    it('has the next sync delete it in the cloud', async () => {
+        const s = setup();
+
+        await s.component.removeCollection(collection, new Event('click'));
+
+        expect(s.collections.remove).toHaveBeenCalledExactlyOnceWith('c1');
+        expect(s.tombstones.track).toHaveBeenCalledExactlyOnceWith('collection', 'c1');
+    });
+
+    it('leaves it in the cloud when it is refused here, telling why', async () => {
+        const s = setup();
+        s.collections.remove.mockRejectedValueOnce(new Error('not empty'));
+
+        await s.component.removeCollection(collection, new Event('click'));
+
+        expect(s.tombstones.track).not.toHaveBeenCalled();
+        expect(s.dialog.alert).toHaveBeenCalledExactlyOnceWith('not empty');
     });
 });
 

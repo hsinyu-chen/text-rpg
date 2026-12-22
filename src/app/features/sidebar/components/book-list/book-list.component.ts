@@ -426,8 +426,8 @@ export class BookListComponent {
         event.stopPropagation();
         try {
             if (!await this.dialog.confirm(this.t('deleteCollectionConfirm', { name: collection.name }))) return;
-            this.tombstoneTracker.track('collection', collection.id);
             await this.collectionService.remove(collection.id);
+            this.tombstoneTracker.track('collection', collection.id);
         } catch (e) {
             await this.dialog.alert((e as Error).message);
         }
