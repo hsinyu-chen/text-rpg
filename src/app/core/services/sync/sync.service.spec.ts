@@ -203,7 +203,7 @@ describe('SyncService and the current Book', () => {
             expect(sync.autoSyncConflicts()).toEqual([kept]);
         });
 
-        it('left by push-only syncs name each Book once, whichever sync met it first', async () => {
+        it('left by push-only syncs are told once by automatic ones and each time by a manual one', async () => {
             const other: SyncConflict = { ...left, bookId: 'b2' };
             settleAs(left);
             await sync.bootSync();
@@ -214,7 +214,11 @@ describe('SyncService and the current Book', () => {
             expect(sync.autoSyncConflicts()).toBe(told);
 
             settleAs(left, other);
-            await expect(sync.syncAll('push-only')).resolves.toMatchObject({ conflicts: [other] });
+            await expect(sync.syncAll('push-only')).resolves.toMatchObject({ conflicts: [left, other] });
+            await expect(sync.syncAll('push-only')).resolves.toMatchObject({ conflicts: [left, other] });
+
+            await sync.bootSync();
+            expect(sync.autoSyncConflicts()).toEqual([other]);
         });
 
         it('that kept a copy are told of every time', async () => {

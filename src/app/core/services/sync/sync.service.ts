@@ -62,10 +62,10 @@ export class SyncService {
      */
     remoteUpdateAvailable = signal<RemoteUpdateAvailable | null>(null);
 
-    /** The conflicts of the last automatic sync that had any; a manual sync's caller tells of those in its report. */
+    /** The conflicts of the last automatic sync that had any to tell of; a manual sync's caller tells of those in its report. */
     readonly autoSyncConflicts = signal<readonly SyncConflict[]>([]);
 
-    /** The Books a report has named as left in conflict since the app started: a push-only sync meets them again each time. */
+    /** The Books an automatic sync has named as left in conflict since the app started: a push-only one meets them again each time. */
     private readonly toldLeft = new Set<string>();
 
     private inFlight: { readonly run: ExclusiveRun; readonly promise: Promise<unknown> } | null = null;
@@ -127,7 +127,7 @@ export class SyncService {
 
     /**
      * Reconciles collections, newer-wins, then books, against this device's baselines, in the given direction
-     * ({@link SyncDirection}), and settles the conflicts; the report names each Book left in conflict once per app start.
+     * ({@link SyncDirection}), and settles the conflicts; the report names every Book left in conflict.
      * Joins a running sync of the chosen source in the same direction and shares its report; queues behind anything else.
      */
     syncAll(direction: SyncDirection = 'two-way'): Promise<SyncReport> {
@@ -148,7 +148,9 @@ export class SyncService {
             const direction = this.scheduler.activeDirection();
             if (direction === null) return null;
             const report = await this.runSync(direction, openBook, run);
-            if (report.conflicts.length > 0) this.autoSyncConflicts.set(report.conflicts);
+            const untold = report.conflicts.filter(c => c.outcome !== 'left' || !this.toldLeft.has(c.bookId));
+            for (const c of untold) if (c.outcome === 'left') this.toldLeft.add(c.bookId);
+            if (untold.length > 0) this.autoSyncConflicts.set(untold);
             return report;
         });
     }
@@ -176,8 +178,6 @@ export class SyncService {
         const baseline = this.baselines.open(backend.id);
         const { totals, downloadedBookIds, deletedBookIds, conflicts } = await this.reconciler.reconcileAll(backend, direction, baseline);
         await this.conflicts.resolve(backend, direction, conflicts, baseline, totals);
-        totals.conflicts = totals.conflicts.filter(c => c.outcome !== 'left' || !this.toldLeft.has(c.bookId));
-        for (const c of totals.conflicts) if (c.outcome === 'left') this.toldLeft.add(c.bookId);
 
         await this.collections.load();
         await this.handleActiveBookAfterSync(downloadedBookIds, deletedBookIds, openBook);
