@@ -1,10 +1,10 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
 import { MatDialog } from '@angular/material/dialog';
 import { MatSnackBar } from '@angular/material/snack-bar';
 import { SwUpdate } from '@angular/service-worker';
-import { NEVER, Subject } from 'rxjs';
+import { NEVER, Subject, type Observable } from 'rxjs';
 import { AppComponent } from './app.component';
 import type { ChatMessage } from './core/models/types';
 import { I18nService } from './core/i18n';
@@ -40,6 +40,13 @@ function deferred() {
 /** Lets every pending promise reaction run. */
 const flush = () => new Promise<void>(resolve => setTimeout(resolve));
 
+interface OpenSnackBar {
+    readonly text: string;
+    onAction(): Observable<void>;
+    afterDismissed(): Observable<void>;
+    dismiss(): void;
+}
+
 /**
  * Creates the shell over stubs: each boot step records its name when called and
  * resolves as `steps` says (at once by default); the current Book and its messages
@@ -69,7 +76,7 @@ async function create(opts: {
     const sync = { bootSync: step('bootSync'), remoteUpdateAvailable: signal<{ bookId: string; remoteModifiedAt: number } | null>(null), autoSyncConflicts: signal<readonly SyncConflict[]>([]) };
     const status = signal(opts.status ?? 'idle');
     const state = { status, messages: signal<ChatMessage[]>(opts.messages ?? []) };
-    const snackBar = { open: vi.fn() };
+    const snackBar = { open: vi.fn(), _openedSnackBarRef: null as OpenSnackBar | null };
 
     TestBed.overrideComponent(AppComponent, { set: { template: '', imports: [] } });
     TestBed.configureTestingModule({
@@ -243,7 +250,7 @@ describe('AppComponent newer cloud version', () => {
 
 describe('AppComponent conflicts of an automatic sync', () => {
     const kept: SyncConflict = { bookId: 'b1', name: 'Act 1', outcome: 'kept', copy: { id: 'c1', name: 'Act 1 (copy)' } };
-    const notice = ['sync.conflicts.keptOne|Act 1|Act 1 (copy)', 'ui.CLOSE', { duration: 0 }];
+    const KEPT = 'sync.conflicts.keptOne|Act 1|Act 1 (copy)';
 
     it('are told of in a notice that stays until closed', async () => {
         const shell = await create();
@@ -253,23 +260,80 @@ describe('AppComponent conflicts of an automatic sync', () => {
         TestBed.tick();
         await flush();
 
-        expect(shell.snackBar.open).toHaveBeenCalledExactlyOnceWith(...notice);
+        expect(shell.snackBar.open).toHaveBeenCalledExactlyOnceWith(KEPT, 'ui.CLOSE', { duration: 0 });
     });
 
-    it('wait for the prompt of a newer version of the open Book to close, which opening the notice would dismiss', async () => {
-        const shell = await create();
-        const dismissed = new Subject<void>();
-        shell.snackBar.open.mockReturnValue({ onAction: () => NEVER, afterDismissed: () => dismissed, dismiss: vi.fn() });
-        await flush();
+    describe('while another message is open', () => {
+        let shell: Awaited<ReturnType<typeof create>>;
+        const open = () => shell.snackBar._openedSnackBarRef;
+        const settle = async () => {
+            TestBed.tick();
+            await flush();
+        };
 
-        shell.sync.remoteUpdateAvailable.set({ bookId: 'b1', remoteModifiedAt: 5 });
-        shell.sync.autoSyncConflicts.set([kept]);
-        TestBed.tick();
-        await flush();
-        expect(shell.snackBar.open.mock.calls.map(([text]) => text)).toEqual(['app.cloudNewerVersion']);
+        /** One message at a time, as Material shows them: opening one dismisses the one before. */
+        const openSnackBar = (text: string): OpenSnackBar => {
+            const dismissed = new Subject<void>();
+            const ref: OpenSnackBar = {
+                text,
+                onAction: () => NEVER,
+                afterDismissed: () => dismissed,
+                dismiss: () => {
+                    if (open() === ref) shell.snackBar._openedSnackBarRef = null;
+                    dismissed.next();
+                    dismissed.complete();
+                },
+            };
+            open()?.dismiss();
+            return shell.snackBar._openedSnackBarRef = ref;
+        };
 
-        dismissed.next();
-        await flush();
-        expect(shell.snackBar.open).toHaveBeenLastCalledWith(...notice);
+        beforeEach(async () => {
+            shell = await create();
+            await flush();
+            shell.snackBar.open.mockImplementation(openSnackBar);
+            shell.sync.remoteUpdateAvailable.set({ bookId: 'b1', remoteModifiedAt: 5 });
+            shell.sync.autoSyncConflicts.set([kept]);
+            await settle();
+        });
+
+        it('wait for the prompt of a newer version of the open Book to close', async () => {
+            expect(open()?.text).toBe('app.cloudNewerVersion');
+
+            open()?.dismiss();
+            await settle();
+
+            expect(open()?.text).toBe(KEPT);
+        });
+
+        it.each<[string, () => void, string]>([
+            ['the result of a sync by hand', () => { shell.snackBar.open('result'); }, 'result'],
+            ['a prompt of a still newer version', () => shell.sync.remoteUpdateAvailable.set({ bookId: 'b1', remoteModifiedAt: 6 }), 'app.cloudNewerVersion'],
+        ])('wait for %s that replaced the prompt too', async (_what, replace, text) => {
+            const prompt = open();
+            replace();
+            await settle();
+            expect(open()).not.toBe(prompt);
+            expect(open()?.text).toBe(text);
+
+            open()?.dismiss();
+            await settle();
+
+            expect(open()?.text).toBe(KEPT);
+        });
+
+        it('are told of one notice after the other', async () => {
+            shell.sync.autoSyncConflicts.set([{ bookId: 'b2', name: 'Act 2', outcome: 'kept', copy: { id: 'c2', name: 'Act 2 (copy)' } }]);
+            await settle();
+
+            const texts = [];
+            for (let i = 0; i < 2; i++) {
+                open()?.dismiss();
+                await settle();
+                texts.push(open()?.text);
+            }
+
+            expect(texts).toEqual([KEPT, 'sync.conflicts.keptOne|Act 2|Act 2 (copy)']);
+        });
     });
 });

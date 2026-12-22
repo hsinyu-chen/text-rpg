@@ -261,9 +261,9 @@ export class AppComponent {
     });
   }
 
-  /** Waits for an open newer-version prompt to close: the snack bar shows one message, and opening another dismisses the first unread. */
+  /** Waits until no other message is open: a snack bar dismisses the one before it, which may be a prompt or the result of a sync by hand. */
   private async tellConflicts(conflicts: readonly SyncConflict[]): Promise<void> {
-    if (this.remoteUpdateSnackRef) await firstValueFrom(this.remoteUpdateSnackRef.afterDismissed());
+    while (this.snackBar._openedSnackBarRef) await firstValueFrom(this.snackBar._openedSnackBarRef.afterDismissed());
     const text = syncConflictText(conflicts, this.session.currentBookId(), (key, params) => this.i18n.translate(key, params));
     this.snackBar.open(text, this.i18n.translate('ui.CLOSE'), { duration: 0 });
   }
