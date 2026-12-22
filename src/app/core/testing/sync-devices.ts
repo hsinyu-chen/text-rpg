@@ -14,6 +14,7 @@ import { FileSystemService } from '../services/file-system.service';
 import { GameStateService } from '../services/game-state.service';
 import { KVStore } from '../services/kv/kv-store';
 import { LastActiveBookStore } from '../services/last-active-book-store';
+import { OpenBookUse } from '../services/open-book-use.service';
 import { LLMProviderRegistryService } from '../services/llm-provider-registry.service';
 import { SessionBookWriter } from '../services/session-book-writer.service';
 import { SessionFileService } from '../services/session-file.service';
@@ -333,6 +334,8 @@ export class SyncDevice {
     readonly kv = new DeviceKVStore();
     readonly notices: SyncConflict[] = [];
     readonly errors: string[] = [];
+    /** What a turn in the session does not tell: a dialog is open. */
+    dialogOpen = false;
     direction: SyncDirection;
     cloud: FakeBlobStore;
     private readonly skew: number;
@@ -352,6 +355,9 @@ export class SyncDevice {
             BookBackupService, BookCopyService, SessionService, SessionBookWriter, SnapshotService, CollectionService,
             { provide: SyncReconciler, useClass: old ? TimeOnlyReconciler : SyncReconciler },
             { provide: KVStore, useValue: this.kv },
+            { provide: OpenBookUse, useValue: {
+                isRunning: () => this.status() === 'generating', isInUse: () => this.dialogOpen || this.status() === 'generating',
+            } },
             { provide: BookRepository, useValue: bookRepositoryOver(this.books) },
             { provide: CollectionRepository, useValue: rowsOver(this.collections, cleanCollectionForSync) },
             { provide: BookBackupRepository, useValue: backupRepositoryOver(this.kept, this.everKept) },

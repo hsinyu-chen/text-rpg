@@ -131,6 +131,8 @@ export class AppComponent {
         // An opening scene stamps the Book newer, so a Book without messages waits for a played version the cloud may hold.
         if (this.session.currentBookId() !== null && this.state.messages().length === 0) {
           await this.holdOpeningFor(bootSync);
+          // Offered, not loaded, as a dialog was open: an opening scene would make a conflict copy of the empty Book.
+          if (this.sync.remoteUpdateAvailable()) return;
         }
         await this.engine.startSession();
       });

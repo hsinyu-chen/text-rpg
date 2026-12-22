@@ -148,6 +148,19 @@ describe('AppComponent startup', () => {
         expect(shell.state.status()).toBe('idle');
     });
 
+    it('starts no opening of a Book without messages when the boot sync only offers the cloud version', async () => {
+        const bootSync = deferred();
+        const shell = await create({ steps: { bootSync: () => bootSync.promise } });
+        shell.snackBar.open.mockReturnValue({ onAction: () => NEVER, afterDismissed: () => NEVER, dismiss: vi.fn() });
+
+        shell.sync.remoteUpdateAvailable.set({ bookId: 'b1', remoteModifiedAt: 5 });
+        bootSync.resolve();
+        await flush();
+
+        expect(shell.order).toEqual(['init', 'loadFiles', 'bootSync']);
+        expect(shell.state.status()).toBe('idle');
+    });
+
     it('gives back the error status the file re-read left once the hold ends', async () => {
         const bootSync = deferred();
         const shell = await create({ status: 'error', steps: { bootSync: () => bootSync.promise } });

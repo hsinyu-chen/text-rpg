@@ -285,6 +285,36 @@ describe('Books on several devices', () => {
             expect(p.b.session.currentBookId()).toBe('other');
             expect(copiesOf(p.a, p.b)).toEqual([]);
         });
+
+        it.each<SyncDirection>(['two-way', 'pull-only'])('stays while a dialog is open, though deleted elsewhere, and goes with a later sync, %s', async direction => {
+            const p = await start(SEQUENCES[0], false);
+            await p.b.create('other', ['here']);
+            await p.b.open('X');
+            await p.a.remove('X');
+            await p.a.runSync();
+            p.b.dialogOpen = true;
+
+            await p.b.runSync(direction);
+            expect([p.b.session.currentBookId(), p.b.texts('X'), p.a.cloud.book('X')]).toEqual(['X', ['first', 'kb'], undefined]);
+
+            p.b.dialogOpen = false;
+            await p.b.runSync(direction);
+            expect([p.b.session.currentBookId(), p.b.books.has('X')]).toEqual(['other', false]);
+        });
+
+        it('goes on in the copy while in use when it was deleted elsewhere with a turn not uploaded', async () => {
+            const p = await start(SEQUENCES[0], false);
+            await p.a.open('X');
+            await p.a.play('X', 'a2');
+            p.world.tick();
+            await p.b.remove('X');
+            await p.b.runSync();
+            p.a.dialogOpen = true;
+
+            await p.a.runSync();
+
+            expect([p.a.session.currentBookId(), p.a.books.has('X')]).toEqual([p.a.copies()[0].id, false]);
+        });
     });
 
     describe('the first sync after an upgrade', () => {

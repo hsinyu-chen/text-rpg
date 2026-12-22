@@ -15,6 +15,7 @@ import { SyncReconciler } from './sync-reconciler.service';
 import { SyncBaselineStore } from './sync-baseline.store';
 import { SyncConflictResolver } from './sync-conflict-resolver.service';
 import { BookBackupService } from './book-backup.service';
+import { OpenBookUse } from '../open-book-use.service';
 import { KVStore } from '../kv/kv-store';
 
 export interface RemoteUpdateAvailable {
@@ -22,7 +23,7 @@ export interface RemoteUpdateAvailable {
     remoteModifiedAt: number;
 }
 
-/** What a sync does with a newer version of the open Book it downloaded: load it at once, or offer it to the user. */
+/** What a sync does with a newer version of the open Book it downloaded: load it at once while it is not in use, or offer it to the user. */
 type OpenBookUpdate = 'reload' | 'offer';
 
 /** What the operation holding the exclusive slot says of itself: the source and direction of a sync, once it runs. */
@@ -54,9 +55,10 @@ export class SyncService {
     private readonly baselines = inject(SyncBaselineStore);
     private readonly kv = inject(KVStore);
     private readonly bookBackups = inject(BookBackupService);
+    private readonly openBook = inject(OpenBookUse);
 
     /**
-     * Set when a non-boot sync downloaded a newer version of the active book.
+     * Set when a sync downloaded a newer version of the active book and did not load it.
      * The toast prompts the user to load it; we don't silently swap because
      * the user might be mid-typing.
      */
@@ -113,7 +115,7 @@ export class SyncService {
 
     /**
      * Boot-time sync: an automatic sync that silently reloads the session when
-     * it downloads a newer version of the active Book.
+     * it downloads a newer version of the active Book, unless that is in use.
      */
     async bootSync(): Promise<void> {
         this.dropLegacyBaselines();
@@ -176,7 +178,9 @@ export class SyncService {
         await backend.authenticate();
 
         const baseline = this.baselines.open(backend.id);
-        const { totals, downloadedBookIds, deletedBookIds, conflicts } = await this.reconciler.reconcileAll(backend, direction, baseline);
+        const { totals, downloadedBookIds, deletedBookIds, conflicts } = await this.reconciler.reconcileAll(
+            backend, direction, baseline, id => id === this.session.currentBookId() && this.openBook.isInUse(),
+        );
         await this.conflicts.resolve(backend, direction, conflicts, baseline, totals);
 
         await this.collections.load();
@@ -197,8 +201,9 @@ export class SyncService {
     /**
      * After a sync: if the active book was deleted because another device
      * deleted it, switch to the most-recently-active remaining book (or clear
-     * the session). If it was downloaded but not deleted, silently reload
-     * it on boot, the unload keeping the session as a copy only when it
+     * the session), unless a turn, the file agent or a save runs on it. If it
+     * was downloaded but not deleted, silently reload it on boot while it is
+     * not in use, the unload keeping the session as a copy only when it
      * holds a message the download lacks; otherwise surface a toast — we
      * don't wipe a user-open session under the user mid-edit. A conflict
      * needs neither: the session is already on the copy.
@@ -212,12 +217,12 @@ export class SyncService {
         if (!currentId) return;
 
         if (deletedBookIds.has(currentId)) {
-            await this.fallbackToNextAvailableBook();
+            await this.showStored(currentId);
             return;
         }
 
         if (downloadedBookIds.has(currentId)) {
-            if (openBook === 'reload') {
+            if (openBook === 'reload' && !this.openBook.isInUse()) {
                 console.log(`[SyncService] Post-sync: silent reload of active book ${currentId}`);
                 await this.session.loadBook(currentId, true);
             } else {
@@ -261,7 +266,8 @@ export class SyncService {
      * that would lose something is kept first, and one that cannot be kept stays
      * and is an error in the report. The open session is saved into its Book
      * before anything else, a failure there rejecting with nothing changed, and
-     * reloaded if its Book either disappeared or was overwritten.
+     * reloaded if its Book either disappeared or was overwritten, unless another
+     * one is open by then or something runs on it.
      * Automatic syncs triggered before it succeeds are dropped.
      *
      * @param opts.skipSnapshot If false (default), build a `forcePull`
@@ -300,29 +306,13 @@ export class SyncService {
 
         await this.collections.load();
 
-        if (activeBookGone) {
-            await this.fallbackToNextAvailableBook();
-        } else if (activeBookOverwritten && activeBookId) {
-            await this.session.loadBook(activeBookId, false);
-        }
+        if (activeBookId && (activeBookGone || activeBookOverwritten)) await this.showStored(activeBookId);
 
         return report;
     }
 
-    /**
-     * Active book disappeared (deleted by another device, or wiped by force-pull):
-     * switch to the most-recently-active remaining book, or clear the in-memory
-     * session signals if nothing's left. Neither step saves the session: its
-     * Book is gone on purpose.
-     */
-    private async fallbackToNextAvailableBook(): Promise<void> {
-        const remaining = await this.books.list();
-        if (remaining.length > 0) {
-            const sorted = [...remaining].sort((a, b) => b.lastActiveAt - a.lastActiveAt);
-            await this.session.loadBook(sorted[0].id, false);
-        } else {
-            await this.session.unloadCurrentSession(false);
-        }
+    private showStored(bookId: string): Promise<void> {
+        return this.session.followStored(bookId, () => !this.openBook.isRunning());
     }
 
     /**

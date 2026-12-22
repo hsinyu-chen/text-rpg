@@ -107,6 +107,23 @@ describe('AdvancedSyncToolsDialogComponent', () => {
             expect(overlay.textContent).toContain('1 version(s)');
         });
 
+        it('cannot be closed until it is done', async () => {
+            let end!: () => void;
+            sync[method].mockReturnValue(new Promise(resolve => { end = () => resolve({ downloaded: 0, deletedLocal: 0, errors: [] }); }));
+            const dialog = await open();
+            const closable = () => [!dialog.dialogRef.disableClose, !overlay.querySelector<HTMLButtonElement>('mat-dialog-actions button')!.disabled];
+            expect(closable()).toEqual([true, true]);
+
+            const ended = run(dialog);
+            await settle();
+            expect(closable()).toEqual([false, false]);
+
+            end();
+            await ended;
+            await settle();
+            expect(closable()).toEqual([true, true]);
+        });
+
         it('tells of the Books it left as an error, with what it did', async () => {
             const errors: SyncError[] = [{ resource: 'book', id: 'b1', op: 'download', message: 'full' }];
             sync[method].mockResolvedValue({ downloaded: 2, deletedLocal: 1, errors });

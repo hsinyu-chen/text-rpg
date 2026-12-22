@@ -6,6 +6,7 @@ import { InMemoryKVStore } from '../../testing/in-memory-kv-store';
 import { CollectionService } from '../collection.service';
 import { GameStateService } from '../game-state.service';
 import { KVStore } from '../kv/kv-store';
+import { OpenBookUse } from '../open-book-use.service';
 import { SessionService } from '../session.service';
 import { BookRepository } from '../storage/book.repository';
 import { AutoSyncScheduler } from './auto-sync-scheduler.service';
@@ -99,6 +100,7 @@ describe('AutoSyncScheduler and SyncService', () => {
                     },
                 },
                 { provide: BookRepository, useValue: {} },
+                { provide: OpenBookUse, useValue: { isRunning: () => false, isInUse: () => false } },
                 { provide: CollectionService, useValue: { load: vi.fn(async () => undefined) } },
                 { provide: GameStateService, useValue: { status } },
                 { provide: PromptCloudSyncService, useValue: { registerBackendResolver: vi.fn() } },

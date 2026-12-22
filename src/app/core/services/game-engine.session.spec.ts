@@ -63,4 +63,72 @@ describe('A turn and the session it was sent in', () => {
 
         expect(device.copies().map(copy => device.texts(copy.id))).toEqual([['X last', 'go', 'answer', 'kb']]);
     });
+
+    describe('while a sync brings what another device did to the Book', () => {
+        let other: SyncDevice;
+
+        beforeEach(async () => {
+            other = world.device('other');
+            for (const d of [device, other]) await d.runSync();
+            world.tick();
+        });
+
+        const deletedElsewhere = async () => {
+            await other.remove('X');
+            await other.runSync();
+        };
+
+        it('is saved when the Book was deleted, which the next sync judges again', async () => {
+            const before = theOther();
+            await deletedElsewhere();
+            world.tick();
+
+            await playTurn(device, 'go', 'answer', { duringReply: () => device.runSync() });
+
+            expect(device.session.currentBookId()).toBe('X');
+            expect(device.texts('X')).toEqual(['X last', 'go', 'answer', 'kb']);
+            expect(theOther()).toEqual(before);
+
+            for (const d of [device, other]) await d.runSync();
+            expect(other.texts('X')).toEqual(['X last', 'go', 'answer', 'kb']);
+        });
+
+        it('leaves the other Books alone when it fails and the Book was deleted, which the next sync then carries out', async () => {
+            const before = theOther();
+            await deletedElsewhere();
+            world.tick();
+
+            await playTurn(device, 'go', 'answer', { duringReply: () => device.runSync(), failure: FAILURE });
+
+            expect(device.session.currentBookId()).toBe('X');
+            expect(theOther()).toEqual(before);
+
+            await device.runSync();
+            expect([device.books.has('X'), device.session.currentBookId()]).toEqual([false, 'B']);
+            expect(theOther()).toEqual(before);
+        });
+
+        it.each<[string, Error | undefined]>([['ends', undefined], ['fails', FAILURE]])('is not reloaded under when the sync at the start of the app downloaded the Book, and %s', async (_how, failure) => {
+            await other.play('X', 'elsewhere');
+            await other.runSync();
+            world.tick();
+
+            let synced!: () => void;
+            const boot = new Promise<void>(resolve => { synced = resolve; });
+            let turn!: Promise<void>;
+            // The sync does not start while a turn runs, so the turn is sent once it has.
+            world.cloud.beforeRead = async () => {
+                world.cloud.beforeRead = null;
+                await new Promise<void>(begun => { turn = playTurn(device, 'go', 'answer', { duringReply: () => { begun(); return boot; }, failure }); });
+            };
+
+            await device.act(() => device.sync.bootSync());
+            synced();
+            await turn;
+
+            expect(device.sync.remoteUpdateAvailable()).toMatchObject({ bookId: 'X' });
+            expect(device.texts('X')).toEqual(['X last', 'elsewhere', 'kb']);
+            expect(device.copies().map(copy => device.texts(copy.id))).toEqual([['X last', 'go', failure ? 'ui.ERR_PREFIX' : 'answer', 'kb']]);
+        });
+    });
 });

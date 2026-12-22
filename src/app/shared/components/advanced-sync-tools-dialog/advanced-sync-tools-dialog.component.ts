@@ -1,4 +1,4 @@
-import { Component, inject, signal } from '@angular/core';
+import { Component, effect, inject, signal } from '@angular/core';
 import { DatePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { MatDialog, MatDialogModule, MatDialogRef } from '@angular/material/dialog';
@@ -80,6 +80,7 @@ export class AdvancedSyncToolsDialogComponent {
     readonly backupCols = ['book', 'time', 'side', 'actions'];
 
     constructor() {
+        effect(() => { this.dialogRef.disableClose = this.busy(); });
         void this.refreshSnapshots();
         void this.refreshBackups();
     }

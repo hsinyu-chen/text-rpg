@@ -604,11 +604,33 @@ export class SessionService {
      * shows an error and rethrows.
      * @param id The ID of the book to load.
      * @param autoSave Whether to save the current session before unloading, as {@link unloadCurrentSession} does:
-     * true for opening a Book, the newer-cloud-version prompt's load and the boot sync's reload; false where the
-     * cloud version replaces the session outright (a force pull, or a current Book deleted elsewhere).
+     * true for opening a Book, the newer-cloud-version prompt's load and the boot sync's reload; false at the start,
+     * with no session before it.
      */
     loadBook(id: string, autoSave = true): Promise<void> {
         return this.serial(() => this.load(id, autoSave ? 'copyIfOwn' : null));
+    }
+
+    /**
+     * Has the session show what is stored after a sync wrote or deleted its Book `bookId`, without saving it: that Book,
+     * or the most recently active one, or none, when it is gone. Runs once every earlier switch and save has settled,
+     * and only while `bookId` is still the current Book and `allowed()` holds then.
+     */
+    followStored(bookId: string, allowed: () => boolean): Promise<void> {
+        return this.serial(async () => {
+            const target = await this.books.get(bookId) ?? await this.latestBook();
+            if (this.currentBookId() !== bookId) return;
+            if (!allowed()) {
+                console.log(`[SessionService] Book ${bookId} is in use; the session stays as it is.`);
+                return;
+            }
+            if (target) await this.load(target.id, null);
+            else await this.unload(null);
+        });
+    }
+
+    private async latestBook(): Promise<Book | undefined> {
+        return (await this.books.list()).sort((a, b) => b.lastActiveAt - a.lastActiveAt)[0];
     }
 
     private async load(id: string, save: StalePolicy | null): Promise<void> {

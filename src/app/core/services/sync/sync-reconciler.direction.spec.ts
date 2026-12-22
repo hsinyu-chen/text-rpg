@@ -143,7 +143,7 @@ function setup(): {
 }
 
 async function run(reconciler: SyncReconciler, backend: SyncBackend, direction: SyncDirection) {
-    return reconciler.reconcileAll(backend, direction, TestBed.inject(SyncBaselineStore).open('s3'));
+    return reconciler.reconcileAll(backend, direction, TestBed.inject(SyncBaselineStore).open('s3'), () => false);
 }
 
 function seedLocal(localBooks: Map<string, FakeBook>, b: FakeBook) {

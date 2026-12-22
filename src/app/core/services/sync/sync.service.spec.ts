@@ -5,6 +5,7 @@ import { InMemoryKVStore } from '../../testing/in-memory-kv-store';
 import { CollectionService } from '../collection.service';
 import { GameStateService } from '../game-state.service';
 import { KVStore } from '../kv/kv-store';
+import { OpenBookUse } from '../open-book-use.service';
 import { SessionService } from '../session.service';
 import { BookRepository } from '../storage/book.repository';
 import { AutoSyncScheduler } from './auto-sync-scheduler.service';
@@ -27,7 +28,7 @@ function reconciled(downloaded: string[], conflicts: BookConflict[] = []) {
 
 describe('SyncService and the current Book', () => {
     const session = {
-        currentBookId: signal<string | null>('b1'), loadBook: vi.fn(async () => undefined), unloadCurrentSession: vi.fn(),
+        currentBookId: signal<string | null>('b1'), loadBook: vi.fn(async () => undefined), followStored: vi.fn<SessionService['followStored']>(async () => undefined),
         saveCurrentSessionToBook: vi.fn(async () => undefined),
     };
     const books = { get: vi.fn(async () => ({ lastActiveAt: 7 })), list: vi.fn(async () => []) };
@@ -36,12 +37,14 @@ describe('SyncService and the current Book', () => {
     const backend = { id: 's3', authenticate: vi.fn(async () => undefined) };
     const activeDirection = vi.fn<() => SyncDirection | null>();
     const bookBackups = { prune: vi.fn<() => Promise<void>>() };
+    const use = { isRunning: vi.fn<() => boolean>(), isInUse: vi.fn<() => boolean>() };
     let sync: SyncService;
 
     beforeEach(() => {
         vi.clearAllMocks();
         session.currentBookId.set('b1');
         activeDirection.mockReturnValue('two-way');
+        for (const asked of [use.isRunning, use.isInUse]) asked.mockReturnValue(false);
         bookBackups.prune.mockResolvedValue(undefined);
         resolver.resolve.mockResolvedValue(undefined);
         reconciler.reconcileAll.mockResolvedValue(reconciled(['b1']));
@@ -49,6 +52,7 @@ describe('SyncService and the current Book', () => {
             providers: [
                 { provide: SessionService, useValue: session },
                 { provide: BookRepository, useValue: books },
+                { provide: OpenBookUse, useValue: use },
                 { provide: SyncReconciler, useValue: reconciler },
                 { provide: SyncConflictResolver, useValue: resolver },
                 { provide: CollectionService, useValue: { load: vi.fn(async () => undefined) } },
@@ -84,7 +88,7 @@ describe('SyncService and the current Book', () => {
 
         await sync.bootSync();
 
-        expect(reconciler.reconcileAll).toHaveBeenCalledExactlyOnceWith(backend, direction, expect.anything());
+        expect(reconciler.reconcileAll).toHaveBeenCalledExactlyOnceWith(backend, direction, expect.anything(), expect.any(Function));
     });
 
     it('runs no boot sync while no automatic sync may run', async () => {
@@ -160,7 +164,27 @@ describe('SyncService and the current Book', () => {
         expect(session.saveCurrentSessionToBook).toHaveBeenCalledExactlyOnceWith({ bumpTimestamp: false });
         expect(session.saveCurrentSessionToBook.mock.invocationCallOrder[0]).toBeLessThan(reconciler.forcePullAll.mock.invocationCallOrder[0]);
         expect(reconciler.forcePullAll).toHaveBeenCalledWith(expect.anything(), 'b1', expect.anything());
-        expect(session.loadBook).toHaveBeenCalledExactlyOnceWith('b1', false);
+        expect(session.followStored).toHaveBeenCalledExactlyOnceWith('b1', expect.any(Function));
+        use.isRunning.mockReturnValue(true);
+        expect(session.followStored.mock.calls[0][1]()).toBe(false);
+    });
+
+    it('only offers a current Book in use that the boot sync downloaded', async () => {
+        use.isInUse.mockReturnValue(true);
+
+        await sync.bootSync();
+
+        expect(session.loadBook).not.toHaveBeenCalled();
+        expect(sync.remoteUpdateAvailable()).toEqual({ bookId: 'b1', remoteModifiedAt: 7 });
+    });
+
+    it('tells the sync that only the current Book is in use', async () => {
+        await sync.syncAll();
+        const inUse: (id: string) => boolean = reconciler.reconcileAll.mock.calls[0][3];
+
+        expect(inUse('b1')).toBe(false);
+        use.isInUse.mockReturnValue(true);
+        expect([inUse('b1'), inUse('b2')]).toEqual([true, false]);
     });
 
     it.each<[string, () => Promise<unknown>, () => SyncBaseline]>([

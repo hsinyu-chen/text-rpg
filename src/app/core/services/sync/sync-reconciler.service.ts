@@ -40,6 +40,7 @@ interface Round {
     readonly downloadedBookIds: Set<string>;
     readonly deletedBookIds: Set<string>;
     readonly conflicts: BookConflict[];
+    readonly inUse: (bookId: string) => boolean;
 }
 
 function emptyReport(): SyncReport {
@@ -104,10 +105,15 @@ export class SyncReconciler {
      */
     private selfHealedIds = new Set<string>();
 
-    /** Books are judged against `baseline`, which takes each one as soon as it is written; collections stay newer-wins. */
-    async reconcileAll(backend: SyncBackend, direction: SyncDirection, baseline: SyncBaseline): Promise<ReconcileResult> {
+    /**
+     * Books are judged against `baseline`, which takes each one as soon as it is written; collections stay newer-wins.
+     * A deletion elsewhere of a Book that is `inUse` waits for a later sync.
+     */
+    async reconcileAll(
+        backend: SyncBackend, direction: SyncDirection, baseline: SyncBaseline, inUse: (bookId: string) => boolean,
+    ): Promise<ReconcileResult> {
         const totals = emptyReport();
-        const round: Round = { backend, direction, baseline, downloadedBookIds: new Set(), deletedBookIds: new Set(), conflicts: [] };
+        const round: Round = { backend, direction, baseline, downloadedBookIds: new Set(), deletedBookIds: new Set(), conflicts: [], inUse };
 
         for (const resource of RESOURCES) {
             const r = await this.syncResource(round, resource);
@@ -418,6 +424,9 @@ export class SyncReconciler {
                     if (local && known && known.local !== localTime) {
                         console.warn(`[Sync ${resource} ${tomb.id.slice(0, 8)}] deleted elsewhere, with changes here not uploaded → conflict (local=${localTime}, deletedAt=${tomb.deletedAt})`);
                         round.conflicts.push({ id: tomb.id, name: local.name, local: localTime, cloud: null });
+                    } else if (local && resource === 'book' && round.inUse(tomb.id)) {
+                        console.log(`[Sync book ${tomb.id.slice(0, 8)}] deleted elsewhere, but in use here → judged again next sync`);
+                        continue;
                     } else if (local) {
                         // Kept too when it matches the baseline: that does not mean that it still is anywhere else.
                         if (!await this.removeOver(resource, tomb.id, localTime)) {

@@ -461,7 +461,8 @@ export class BookListComponent {
             width: '720px',
             maxWidth: '95vw',
             maxHeight: '90vh',
-            autoFocus: false
+            autoFocus: false,
+            closeOnNavigation: false
         });
         await firstValueFrom(ref.afterClosed());
         // Reload book list in case the dialog applied a force-pull or restore.

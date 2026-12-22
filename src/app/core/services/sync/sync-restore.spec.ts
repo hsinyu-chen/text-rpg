@@ -59,6 +59,32 @@ describe('Restoring a snapshot and forcing a pull', () => {
             expect(missing('first', 'unsent', 'stopped', 'only here')).toEqual([]);
         });
 
+        it('leaves a Book opened meanwhile open', async () => {
+            await a.create('Z', ['z']);
+            await a.runSync();
+            snapshot = await a.snapshot();
+            await a.open('X');
+            cloud.beforeRead = async () => {
+                cloud.beforeRead = null;
+                await a.open('Z');
+            };
+
+            await run(a);
+
+            expect(a.session.currentBookId()).toBe('Z');
+        });
+
+        it('shows the Book it replaced also while a dialog is open', async () => {
+            await a.open('X');
+            await a.play('X', 'unsent');
+            a.dialogOpen = true;
+
+            await run(a);
+            await a.act(() => a.session.saveCurrentSessionToBook());
+
+            expect([a.texts('X'), a.copies()]).toEqual([['first', 'kb'], []]);
+        });
+
         it('keeps no version of a Book that is the same in the cloud', async () => {
             await a.open('X');
 
