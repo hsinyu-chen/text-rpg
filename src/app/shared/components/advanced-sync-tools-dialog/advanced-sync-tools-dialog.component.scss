@@ -120,6 +120,21 @@ mat-dialog-content {
     line-height: 1.4;
 }
 .backup-name { overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+    // The four columns don't fit a phone: the name gets a line of its own above the rest.
+    .backups-table {
+        .mat-mdc-header-row { display: none; }
+        .mat-mdc-row {
+            display: grid;
+            grid-template-columns: auto 1fr auto;
+            align-items: center;
+            height: auto;
+            border-bottom: 1px solid var(--surface-border-faint);
+        }
+        .mat-mdc-cell { border-bottom: none; }
+        .backup-name { grid-column: 1 / -1; padding-top: var(--space-2) !important; }
+    }
+}
 
 .note-input {
     width: 100%;
