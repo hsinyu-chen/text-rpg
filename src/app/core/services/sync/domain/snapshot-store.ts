@@ -5,7 +5,7 @@ import {
 } from '../sync.types';
 import {
     SNAPSHOT_CONCURRENCY, byteLength,
-    restampBodyLastActive, dedupeTombstoneArrays, dedupeLocalTombstones,
+    restampBody, dedupeTombstoneArrays, dedupeLocalTombstones,
     diffDeleteTargets, buildManifest,
     SnapshotStoreBackendOps
 } from '../sync-snapshot-utils';
@@ -151,8 +151,8 @@ export class SnapshotStore {
 
     /**
      * Restores live state to match the snapshot's manifest:
-     *   - books / collections in manifest are written to live with body
-     *     `lastActiveAt` and metadata `last-active` both stamped to
+     *   - books / collections in manifest are written to live with the body's
+     *     own time (see `restampBody`) and metadata `last-active` both stamped to
      *     `Date.now()` (a new version to every other device, and nothing to self-heal).
      *   - tombstones in manifest are written with `deletedAt = Date.now()`.
      *   - Live entries not in the manifest are deleted.
@@ -176,7 +176,7 @@ export class SnapshotStore {
 
         const now = Date.now();
 
-        // 3. Restore entries: read snapshot body, restamp `lastActiveAt`
+        // 3. Restore entries: read snapshot body, restamp its time
         //    to now, write to live with metadata `last-active = now`.
         //    Both body and metadata get the new timestamp — body alone
         //    would let self-heal revert via metadata, metadata alone would
@@ -187,7 +187,7 @@ export class SnapshotStore {
         ];
         await parallelPool(restoreItems, async (item) => {
             const text = await this.tree.readEntry(snapshotId, item.resource, item.id);
-            const restamped = restampBodyLastActive(text, now);
+            const restamped = restampBody(item.resource, text, now);
             await this.live.write(item.resource, item.id, restamped, now);
         });
 

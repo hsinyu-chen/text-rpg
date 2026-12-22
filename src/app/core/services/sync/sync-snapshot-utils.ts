@@ -28,19 +28,19 @@ export function sumSizes(items: SnapshotEntryRef[]): number {
 }
 
 /**
- * Replaces the body's `lastActiveAt` field with the restore timestamp.
+ * Stamps the restore time into the body: `lastActiveAt`, which a listing without metadata reads first, and in a
+ * Collection also `updatedAt`, which is its time on every device.
  *
- * If the JSON parse fails (corrupt snapshot body) or the field isn't there,
- * the body is returned unchanged so restore at least preserves the snapshot's
- * data verbatim. Sync-decision logic still has metadata `last-active=now` to
+ * If the JSON parse fails (corrupt snapshot body) the body is returned
+ * unchanged so restore at least preserves the snapshot's data verbatim.
+ * Sync-decision logic still has metadata `last-active=now` to
  * work from on cloud backends, and FileBackend's list() falls back to mtime.
  */
-export function restampBodyLastActive(text: string, now: number): string {
+export function restampBody(resource: SyncResource, text: string, now: number): string {
     try {
         const parsed = JSON.parse(text);
         if (parsed && typeof parsed === 'object') {
-            (parsed as Record<string, unknown>)['lastActiveAt'] = now;
-            return JSON.stringify(parsed);
+            return JSON.stringify({ ...parsed, lastActiveAt: now, ...(resource === 'collection' && { updatedAt: now }) });
         }
     } catch {
         // fall through

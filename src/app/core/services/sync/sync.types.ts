@@ -201,8 +201,8 @@ export interface SyncBackend {
     ): Promise<SnapshotManifest>;
     /**
      * Restores live state to match the snapshot's manifest:
-     *   - books / collections in manifest are written to live with body
-     *     `lastActiveAt` and metadata `last-active` both stamped to
+     *   - books / collections in manifest are written to live with the body's
+     *     own time and metadata `last-active` both stamped to
      *     `Date.now()` (a new version to every other device, and nothing to self-heal).
      *   - tombstones in manifest are written with `deletedAt = Date.now()`.
      *   - Live entries not in the manifest are deleted (write-then-diff order).

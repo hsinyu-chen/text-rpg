@@ -3,7 +3,7 @@ import { TestBed } from '@angular/core/testing';
 import { MatSnackBar } from '@angular/material/snack-bar';
 import { vi } from 'vitest';
 import type { BookBackup } from '../models/book-backup.types';
-import type { Book, ChatMessage } from '../models/types';
+import type { Book, ChatMessage, Collection } from '../models/types';
 import { I18nService } from '../i18n';
 import { AppConfigStore } from '../services/app-config-store';
 import { BookCopyService } from '../services/book-copy.service';
@@ -18,15 +18,16 @@ import { LLMProviderRegistryService } from '../services/llm-provider-registry.se
 import { SessionBookWriter } from '../services/session-book-writer.service';
 import { SessionFileService } from '../services/session-file.service';
 import { SessionService } from '../services/session.service';
-import { BookRepository, type BookUpdate } from '../services/storage/book.repository';
+import { BookRepository } from '../services/storage/book.repository';
 import { ChatHistoryRepository } from '../services/storage/chat-history.repository';
 import { CollectionRepository } from '../services/storage/collection.repository';
 import { FileRepository } from '../services/storage/file.repository';
+import type { RowUpdate } from '../services/storage/idb-bootstrap.service';
 import { AutoSyncScheduler } from '../services/sync/auto-sync-scheduler.service';
 import type { BlobListEntry, BlobMeta, BlobReadResult, BlobStore } from '../services/sync/blob-store';
 import { BookBackupRepository, bookBackupKey } from '../services/sync/book-backup.repository';
 import { BookBackupService } from '../services/sync/book-backup.service';
-import { cleanBookForSync } from '../services/sync/clean.util';
+import { cleanBookForSync, cleanCollectionForSync } from '../services/sync/clean.util';
 import { SLASH_TOMBSTONE_LAYOUT } from '../services/sync/domain/tombstone-repository';
 import { GenericSyncBackend } from '../services/sync/generic-sync-backend';
 import { META_LAST_ACTIVE, entryDirPrefix, entryPath } from '../services/sync/layout/sync-paths';
@@ -73,8 +74,8 @@ export class FakeBlobStore implements BlobStore {
     }
 
     async listFolders(prefix: string): Promise<string[]> {
-        const inside = [...this.files.keys()].filter(path => path.startsWith(`${prefix}/`));
-        return [...new Set(inside.map(path => path.slice(prefix.length + 1).split('/')[0]))];
+        const inside = [...this.files.keys()].filter(path => path.startsWith(prefix));
+        return [...new Set(inside.map(path => path.slice(prefix.length).split('/')[0]))];
     }
 
     async read(path: string): Promise<BlobReadResult> {
@@ -116,6 +117,11 @@ export class FakeBlobStore implements BlobStore {
     books(): Book[] {
         return [...this.files].filter(([path]) => path.startsWith('books/')).map(([, file]) => JSON.parse(file.text) as Book);
     }
+
+    collection(id: string): Collection | undefined {
+        const file = this.files.get(entryPath('collection', id));
+        return file && JSON.parse(file.text) as Collection;
+    }
 }
 
 function backendOver(blob: FakeBlobStore): SyncBackend {
@@ -128,22 +134,40 @@ function backendOver(blob: FakeBlobStore): SyncBackend {
     });
 }
 
-/** `books_store` over a Map; each call is one transaction, as nothing in it awaits. */
-function bookRepositoryOver(books: Map<string, Book>) {
-    const save = (book: Book): Book => {
-        const clean = structuredClone(cleanBookForSync(book));
-        books.set(clean.id, clean);
-        return clean;
-    };
-    const repository: Pick<BookRepository, 'list' | 'get' | 'save' | 'update' | 'replaceKeepingCopy' | 'delete' | 'deleteIf'> = {
-        list: async () => structuredClone([...books.values()]),
-        get: async id => structuredClone(books.get(id)),
-        save: async book => { save(book); },
-        update: async (id, next): Promise<BookUpdate> => {
-            const stored = structuredClone(books.get(id));
-            const book = next(stored);
-            return book === null ? { written: null, stored } : { written: save(book) };
+/** Stores what `clean` returns of `row`, and returns it. */
+function putRow<T extends { id: string }>(rows: Map<string, T>, clean: (row: T) => T, row: T): T {
+    const cleaned = structuredClone(clean(row));
+    rows.set(cleaned.id, cleaned);
+    return cleaned;
+}
+
+/** An object store over a Map; each call is one transaction, as nothing in it awaits. */
+function rowsOver<T extends { id: string }>(rows: Map<string, T>, clean: (row: T) => T) {
+    const save = (row: T): T => putRow(rows, clean, row);
+    return {
+        list: async () => structuredClone([...rows.values()]),
+        get: async (id: string) => structuredClone(rows.get(id)),
+        save: async (row: T) => { save(row); },
+        update: async (id: string, next: (stored: T | undefined) => T | null): Promise<RowUpdate<T>> => {
+            const stored = structuredClone(rows.get(id));
+            const row = next(stored);
+            return row === null ? { written: null, stored } : { written: save(row) };
         },
+        delete: async (id: string) => { rows.delete(id); },
+        deleteIf: async (id: string, matches: (stored: T) => boolean) => {
+            const stored = rows.get(id);
+            if (!stored || !matches(stored)) return undefined;
+            rows.delete(id);
+            return stored;
+        },
+    };
+}
+
+/** `books_store` over a Map. */
+function bookRepositoryOver(books: Map<string, Book>) {
+    const save = (book: Book): Book => putRow(books, cleanBookForSync, book);
+    const repository: Pick<BookRepository, 'list' | 'get' | 'save' | 'update' | 'replaceKeepingCopy' | 'delete' | 'deleteIf'> = {
+        ...rowsOver(books, cleanBookForSync),
         replaceKeepingCopy: async (id, expected, incoming, copyOf) => {
             const stored = structuredClone(books.get(id));
             if (stored?.lastActiveAt !== expected) return null;
@@ -151,13 +175,6 @@ function bookRepositoryOver(books: Map<string, Book>) {
             if (incoming) save({ ...incoming, id });
             else books.delete(id);
             return copy;
-        },
-        delete: async id => { books.delete(id); },
-        deleteIf: async (id, matches) => {
-            const stored = books.get(id);
-            if (!stored || !matches(stored)) return undefined;
-            books.delete(id);
-            return stored;
         },
     };
     return repository;
@@ -304,9 +321,10 @@ export class SyncWorld {
     }
 }
 
-/** One device: its own local stores under the real session, sync service, reconciler, conflict resolver, baselines and kept versions. */
+/** One device: its own local stores under the real session, sync service, reconciler, conflict resolver, baselines, kept versions and snapshots. */
 export class SyncDevice {
     readonly books = new Map<string, Book>();
+    readonly collections = new Map<string, Collection>();
     readonly kept = new Map<string, BookBackup>();
     /** Every version kept so far, those dropped as beyond the limits too. */
     readonly everKept: BookBackup[] = [];
@@ -329,17 +347,15 @@ export class SyncDevice {
     start(old = false): void {
         this.injector = createEnvironmentInjector([
             SyncService, SyncConflictResolver, SyncBaselineStore, ResourceAdapterRegistry, SyncTombstoneTracker,
-            BookBackupService, BookCopyService, SessionService, SessionBookWriter,
+            BookBackupService, BookCopyService, SessionService, SessionBookWriter, SnapshotService, CollectionService,
             { provide: SyncReconciler, useClass: old ? TimeOnlyReconciler : SyncReconciler },
             { provide: KVStore, useValue: this.kv },
             { provide: BookRepository, useValue: bookRepositoryOver(this.books) },
-            { provide: CollectionRepository, useValue: { list: async () => [] } },
+            { provide: CollectionRepository, useValue: rowsOver(this.collections, cleanCollectionForSync) },
             { provide: BookBackupRepository, useValue: backupRepositoryOver(this.kept, this.everKept) },
             { provide: SyncBackendResolver, useValue: { activeBackendId: () => 's3', getActiveBackend: async () => backendOver(this.cloud) } },
-            { provide: AutoSyncScheduler, useValue: { register: vi.fn(), notifySyncCompleted: vi.fn(), activeDirection: () => this.direction, recordRun: vi.fn() } },
+            { provide: AutoSyncScheduler, useValue: { register: vi.fn(), notifySyncCompleted: vi.fn(), cancel: vi.fn(), activeDirection: () => this.direction, recordRun: vi.fn() } },
             { provide: PromptCloudSyncService, useValue: { registerBackendResolver: vi.fn() } },
-            { provide: SnapshotService, useValue: { registerBackendResolver: vi.fn(), runRetentionInBackground: vi.fn() } },
-            { provide: CollectionService, useValue: { load: async () => undefined } },
             { provide: GameStateService, useValue: sessionMemory() },
             { provide: FileRepository, useValue: { save: async () => undefined, clear: async () => undefined } },
             { provide: ChatHistoryRepository, useValue: {
@@ -428,6 +444,17 @@ export class SyncDevice {
         this.notices.push(...report.conflicts);
         this.errors.push(...report.errors.map(e => `${e.op} ${e.id}: ${e.message}`));
         return report;
+    }
+
+    /** Puts a Collection here as of now. */
+    nameCollection(id: string, name: string): Promise<void> {
+        return this.act(() => { this.collections.set(id, { id, name, createdAt: 1, updatedAt: Date.now() }); });
+    }
+
+    /** A snapshot of the cloud; resolves its id. */
+    async snapshot(): Promise<string> {
+        const { id } = await this.act(() => this.injector.get(SnapshotService).manualSnapshot());
+        return id;
     }
 
     /** Runs `work` on this device's clock. */
