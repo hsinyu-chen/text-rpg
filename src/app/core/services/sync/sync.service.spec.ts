@@ -26,7 +26,10 @@ function reconciled(downloaded: string[], conflicts: BookConflict[] = []) {
 }
 
 describe('SyncService and the current Book', () => {
-    const session = { currentBookId: signal<string | null>('b1'), loadBook: vi.fn(async () => undefined), unloadCurrentSession: vi.fn() };
+    const session = {
+        currentBookId: signal<string | null>('b1'), loadBook: vi.fn(async () => undefined), unloadCurrentSession: vi.fn(),
+        saveCurrentSessionToBook: vi.fn(async () => undefined),
+    };
     const books = { get: vi.fn(async () => ({ lastActiveAt: 7 })), list: vi.fn(async () => []) };
     const reconciler = { reconcileAll: vi.fn(), forcePushAll: vi.fn(), forcePullAll: vi.fn() };
     const resolver = { resolve: vi.fn<SyncConflictResolver['resolve']>() };
@@ -58,7 +61,7 @@ describe('SyncService and the current Book', () => {
                 },
                 {
                     provide: AutoSyncScheduler,
-                    useValue: { register: vi.fn(), activeDirection, notifySyncCompleted: vi.fn(), recordRun: vi.fn() },
+                    useValue: { register: vi.fn(), activeDirection, notifySyncCompleted: vi.fn(), cancel: vi.fn(), recordRun: vi.fn() },
                 },
                 { provide: KVStore, useValue: new InMemoryKVStore() },
                 { provide: BookBackupService, useValue: bookBackups },
@@ -149,11 +152,13 @@ describe('SyncService and the current Book', () => {
         await expect(sync.syncAll()).resolves.toEqual(EMPTY_REPORT);
     });
 
-    it('reloads a current Book a force pull overwrote without saving the session', async () => {
+    it('reloads a current Book a force pull overwrote, the session saved before it, not over it', async () => {
         reconciler.forcePullAll.mockResolvedValue({ report: {}, activeBookGone: false, activeBookOverwritten: true });
 
         await sync.forcePullAll({ skipSnapshot: true });
 
+        expect(session.saveCurrentSessionToBook).toHaveBeenCalledExactlyOnceWith({ bumpTimestamp: false });
+        expect(session.saveCurrentSessionToBook.mock.invocationCallOrder[0]).toBeLessThan(reconciler.forcePullAll.mock.invocationCallOrder[0]);
         expect(reconciler.forcePullAll).toHaveBeenCalledWith(expect.anything(), 'b1', expect.anything());
         expect(session.loadBook).toHaveBeenCalledExactlyOnceWith('b1', false);
     });

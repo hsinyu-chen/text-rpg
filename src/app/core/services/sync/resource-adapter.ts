@@ -4,9 +4,25 @@ import { BookRepository } from '../storage/book.repository';
 import { CollectionRepository } from '../storage/collection.repository';
 import type { RowUpdate } from '../storage/idb-bootstrap.service';
 import { SyncResource } from './sync.types';
+import { hasDamagedPart } from './book-containment';
 import { cleanBookForSync, cleanCollectionForSync } from './clean.util';
+import { errMsg } from './error.util';
 
 export type SyncEntity = Book | Collection;
+
+/** A body in the cloud that is not what its name says, so that nothing here gives way to it. */
+export class UnusableBodyError extends Error {}
+
+function parseBody<T extends SyncEntity>(id: string, json: string, clean: (input: unknown) => T): T {
+    let entity: T;
+    try {
+        entity = clean(JSON.parse(json));
+    } catch (e) {
+        throw new UnusableBodyError(`The cloud version is not valid JSON: ${errMsg(e)}`);
+    }
+    if (entity.id !== id) throw new UnusableBodyError(`The cloud version is not of this id but of "${entity.id}"`);
+    return entity;
+}
 
 /** Writes `entity` through `update` only while the stored row's `timeOf` is still `expected` (`null`: no row). */
 async function writeOver<T extends SyncEntity>(
@@ -34,7 +50,6 @@ export interface ResourceAdapter {
     list(): Promise<SyncEntity[]>;
     get(id: string): Promise<SyncEntity | undefined>;
     save(item: SyncEntity): Promise<void>;
-    delete(id: string): Promise<void>;
     /**
      * Cleans + stringifies + reads the cleaned timestamp in one pass — the
      * only combination the write path ever needs (forcePush, uploadEntity,
@@ -43,13 +58,16 @@ export interface ResourceAdapter {
      * for activity time.
      */
     serialize(item: SyncEntity): { json: string; lastActiveAt: number };
-    /** Parse JSON, clean, persist locally, return the persisted entity. */
-    applyRemote(json: string): Promise<SyncEntity>;
     /**
-     * {@link applyRemote} in one transaction with a check: writes only while the stored entity's
+     * What the cloud's body `json` of `id` holds, cleaned; throws an {@link UnusableBodyError} when it does not
+     * parse, is not of `id`, or is a Book with a damaged part.
+     */
+    parseRemote(id: string, json: string): SyncEntity;
+    /**
+     * Stores `entity` and resolves it, in one transaction with a check: only while the stored entity's
      * {@link timestampOf} is still `expected` (`null`: none is stored). Resolves `null`, writing nothing, otherwise.
      */
-    applyRemoteOver(json: string, expected: number | null): Promise<SyncEntity | null>;
+    applyRemoteOver(entity: SyncEntity, expected: number | null): Promise<SyncEntity | null>;
     /** Deletes `id` in one transaction, only while its {@link timestampOf} is still `expected`; resolves the entity deleted, or `null`. */
     deleteOver(id: string, expected: number): Promise<SyncEntity | null>;
     /** Device-clock activity time: what names a Book's version to the sync, and what newer-wins compares for collections. 0 if missing. */
@@ -80,17 +98,16 @@ export class ResourceAdapterRegistry {
             list: () => this.books.list(),
             get: (id) => this.books.get(id),
             save: (b) => this.books.save(b as Book),
-            delete: (id) => this.books.delete(id),
             serialize: (b) => {
                 const cleaned = cleanBookForSync(b as Book);
                 return { json: JSON.stringify(cleaned), lastActiveAt: tsOf(cleaned) };
             },
-            applyRemote: async (json) => {
-                const book = cleanBookForSync(JSON.parse(json));
-                await this.books.save(book);
+            parseRemote: (id, json) => {
+                const book = parseBody(id, json, cleanBookForSync);
+                if (hasDamagedPart(book)) throw new UnusableBodyError('The cloud version has a damaged message or file');
                 return book;
             },
-            applyRemoteOver: (json, expected) => writeOver((id, next) => this.books.update(id, next), tsOf, cleanBookForSync(JSON.parse(json)), expected),
+            applyRemoteOver: (b, expected) => writeOver((id, next) => this.books.update(id, next), tsOf, b as Book, expected),
             deleteOver: async (id, expected) => (await this.books.deleteIf(id, b => tsOf(b) === expected)) ?? null,
             timestampOf: (b) => tsOf(b as Book)
         };
@@ -102,17 +119,12 @@ export class ResourceAdapterRegistry {
             list: () => this.collections.list(),
             get: (id) => this.collections.get(id),
             save: (c) => this.collections.save(c as Collection),
-            delete: (id) => this.collections.delete(id),
             serialize: (c) => {
                 const cleaned = cleanCollectionForSync(c as Collection);
                 return { json: JSON.stringify(cleaned), lastActiveAt: tsOf(cleaned) };
             },
-            applyRemote: async (json) => {
-                const collection = cleanCollectionForSync(JSON.parse(json));
-                await this.collections.save(collection);
-                return collection;
-            },
-            applyRemoteOver: (json, expected) => writeOver((id, next) => this.collections.update(id, next), tsOf, cleanCollectionForSync(JSON.parse(json)), expected),
+            parseRemote: (id, json) => parseBody(id, json, cleanCollectionForSync),
+            applyRemoteOver: (c, expected) => writeOver((id, next) => this.collections.update(id, next), tsOf, c as Collection, expected),
             deleteOver: async (id, expected) => (await this.collections.deleteIf(id, c => tsOf(c) === expected)) ?? null,
             timestampOf: (c) => tsOf(c as Collection)
         };

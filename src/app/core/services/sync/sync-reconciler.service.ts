@@ -6,12 +6,12 @@ import {
 } from './sync.types';
 import { errMsg } from './error.util';
 import { PendingDeletion, SyncTombstoneTracker } from './tombstone-tracker.service';
-import { ResourceAdapter, ResourceAdapterRegistry, SyncEntity } from './resource-adapter';
+import { ResourceAdapter, ResourceAdapterRegistry, SyncEntity, UnusableBodyError } from './resource-adapter';
 import { BookBackupService } from './book-backup.service';
 import { hasDamagedPart, holdsAllOf } from './book-containment';
 import { BookPair, deletionTime, judgeTimes, judgeVersions } from './book-direction';
 import { cleanBookForSync } from './clean.util';
-import type { SyncBaseline } from './sync-baseline.store';
+import { UNSEEN_REMOTE, type SyncBaseline } from './sync-baseline.store';
 
 /** A Book whose version on this device must be kept as a copy, as the sync listed it. */
 export interface BookConflict {
@@ -189,11 +189,17 @@ export class SyncReconciler {
     }
 
     /**
-     * Records each Book it downloads in `baseline` and, once the Books are pulled, forgets the Books the cloud
-     * does not have; a list that fails leaves `baseline` as it was.
+     * Makes this device hold what the cloud holds. A Book here is replaced only once it is kept, when the cloud's version
+     * lacks a part of it, and deleted only once it is kept; one that is not kept, or that changed since, stays as it is
+     * and is an error in the report.
+     *
+     * Records each Book it downloads in `baseline`, and each one it leaves for the next sync to download
+     * ({@link UNSEEN_REMOTE}); once the Books are pulled, forgets the Books the cloud does not have. A list that fails
+     * leaves `baseline` as it was.
      */
     async forcePullAll(backend: SyncBackend, activeBookId: string | null, baseline: SyncBaseline): Promise<ForcePullResult> {
         const report: ForcePullReport = { downloaded: 0, deletedLocal: 0, errors: [] };
+        const onlyHere: Record<SyncResource, string[]> = { collection: [], book: [] };
         let activeBookGone = false;
         let activeBookOverwritten = false;
 
@@ -201,45 +207,62 @@ export class SyncReconciler {
             const adapter = this.adapters.get(resource);
             const remoteList = await backend.list(resource);
             const remoteIds = new Set(remoteList.map(r => r.id));
-            const localList = await adapter.list();
+            onlyHere[resource] = (await adapter.list()).map(l => l.id).filter(id => !remoteIds.has(id));
 
-            // Wipe local entries not on cloud (root collection is special — keep
-            // it; it's rebuilt by ensureRoot if missing on cloud).
-            for (const local of localList) {
-                if (remoteIds.has(local.id)) continue;
-                if (resource === 'collection' && local.id === ROOT_COLLECTION_ID) continue;
+            for (const { id, lastActiveAt } of remoteList) {
                 try {
-                    if (resource === 'book' && local.id === activeBookId) activeBookGone = true;
-                    await adapter.delete(local.id);
-                    report.deletedLocal++;
-                } catch (e) {
-                    console.error(`[Sync] forcePull: failed to delete local ${resource} ${local.id}`, e);
-                    report.errors.push({ resource, id: local.id, op: 'delete', message: errMsg(e) });
-                }
-            }
-
-            // Overwrite local with cloud body for everything cloud has.
-            for (const remote of remoteList) {
-                try {
-                    const json = await backend.read(resource, remote.id);
-                    const stored = await adapter.applyRemote(json);
-                    if (resource === 'book') {
-                        baseline.set(remote.id, { local: adapter.timestampOf(stored), remote: remote.lastActiveAt });
-                        if (remote.id === activeBookId) activeBookOverwritten = true;
-                    }
+                    const json = await backend.read(resource, id);
+                    const written = await this.storeOver(resource, id, json, await this.storedTime(resource, id));
+                    if (!written) throw new Error('Changed on this device during the pull');
                     report.downloaded++;
+                    if (resource === 'book') {
+                        baseline.set(id, { local: adapter.timestampOf(written), remote: lastActiveAt });
+                        if (id === activeBookId) activeBookOverwritten = true;
+                    }
                 } catch (e) {
-                    console.error(`[Sync] forcePull: failed to download ${resource} ${remote.id}`, e);
-                    report.errors.push({ resource, id: remote.id, op: 'download', message: errMsg(e) });
+                    this.fail(report, { resource, id, op: 'download' }, 'Force pull: left as it was', e);
+                    // A body that is no version of the Book is nothing to download later either.
+                    if (resource === 'book' && !(e instanceof UnusableBodyError)) await this.leaveToNextSync(id, baseline);
                 }
             }
             if (resource === 'book') baseline.retainOnly(remoteIds);
         }
 
+        for (const id of onlyHere.book) {
+            if (await this.removeOnlyHere('book', id, report) && id === activeBookId) activeBookGone = true;
+        }
+        // After the Books: one that stays is listed only while its Collection is there. The root one is not in every cloud.
+        const inUse = new Set([ROOT_COLLECTION_ID, ...(await this.adapters.get('book').list() as Book[]).map(b => b.collectionId)]);
+        for (const id of onlyHere.collection) if (!inUse.has(id)) await this.removeOnlyHere('collection', id, report);
+
         // Pending deletions are obsolete after a force pull.
         this.tombstones.clearAll();
 
         return { report, activeBookGone, activeBookOverwritten };
+    }
+
+    /** Deletes what a force pull found only on this device; resolves whether it is gone, the report telling of a failure. */
+    private async removeOnlyHere(resource: SyncResource, id: string, report: ForcePullReport): Promise<boolean> {
+        try {
+            const stored = await this.storedTime(resource, id);
+            if (stored === null) return true;
+            if (!await this.removeOver(resource, id, stored)) throw new Error('Changed on this device during the pull');
+            report.deletedLocal++;
+            return true;
+        } catch (e) {
+            this.fail(report, { resource, id, op: 'delete' }, 'Force pull: not deleted here', e);
+            return false;
+        }
+    }
+
+    /** Has the next sync find Book `id` unchanged here since, and changed in the cloud. */
+    private async leaveToNextSync(id: string, baseline: SyncBaseline): Promise<void> {
+        try {
+            const local = await this.storedTime('book', id);
+            if (local !== null) baseline.set(id, { local, remote: UNSEEN_REMOTE });
+        } catch (e) {
+            console.error(`[Sync book ${id.slice(0, 8)}] Failed to leave the download to the next sync`, e);
+        }
     }
 
     /**
@@ -379,9 +402,8 @@ export class SyncReconciler {
                         console.warn(`[Sync ${resource} ${tomb.id.slice(0, 8)}] deleted elsewhere, with changes here not uploaded → conflict (local=${localTime}, deletedAt=${tomb.deletedAt})`);
                         round.conflicts.push({ id: tomb.id, name: local.name, local: localTime, cloud: null });
                     } else if (local) {
-                        // Matching the baseline does not mean that this version still is anywhere else.
-                        if (resource === 'book') await this.keepStored(tomb.id, localTime, null);
-                        if (!await adapter.deleteOver(tomb.id, localTime)) {
+                        // Kept too when it matches the baseline: that does not mean that it still is anywhere else.
+                        if (!await this.removeOver(resource, tomb.id, localTime)) {
                             console.log(`[Sync ${resource} ${tomb.id.slice(0, 8)}] changed here since the listing → tombstone not applied, judged again next sync`);
                             continue;
                         }
@@ -562,14 +584,45 @@ export class SyncReconciler {
                 await this.applyDownload(round, 'book', remote, json, pair.local, report);
                 return;
             case 'conflict':
+                try {
+                    this.adapters.get('book').parseRemote(id, json);
+                } catch (e) {
+                    this.fail(report, { resource: 'book', id, op: 'download' }, 'Neither side changed', e);
+                    return;
+                }
                 console.warn(`[Sync book ${id.slice(0, 8)}] each side has what the other lacks → conflict (${times})`);
                 round.conflicts.push({ id, name: local.name, local: pair.local, cloud: { book: cloud, listedAt: pair.remote } });
         }
     }
 
-    private fail(report: SyncReport, error: Omit<SyncError, 'message'>, what: string, e: unknown): void {
+    private fail(report: Pick<SyncReport, 'errors'>, error: Omit<SyncError, 'message'>, what: string, e: unknown): void {
         console.error(`[Sync ${error.resource} ${error.id.slice(0, 8)}] ${what}`, e);
         report.errors.push({ ...error, message: errMsg(e) });
+    }
+
+    /** The time of the version of `id` stored here now; `null` for none. */
+    private async storedTime(resource: SyncResource, id: string): Promise<number | null> {
+        const adapter = this.adapters.get(resource);
+        const stored = await adapter.get(id);
+        return stored ? adapter.timestampOf(stored) : null;
+    }
+
+    /**
+     * Stores the cloud's body `json` of `id` only while the entity here is still at `expected` (`null`: none), once the
+     * Book it replaces is kept when the cloud's version lacks a part of it. Resolves what it stored, or `null` when the
+     * entity here changed; rejects, storing nothing, for an unusable body or a Book not kept.
+     */
+    private async storeOver(resource: SyncResource, id: string, json: string, expected: number | null): Promise<SyncEntity | null> {
+        const adapter = this.adapters.get(resource);
+        const incoming = adapter.parseRemote(id, json);
+        if (resource === 'book' && expected !== null) await this.keepStored(id, expected, incoming as Book);
+        return adapter.applyRemoteOver(incoming, expected);
+    }
+
+    /** Deletes `id` here only while it is still at `expected`, a Book once it is kept; resolves whether it did, and rejects for a Book not kept. */
+    private async removeOver(resource: SyncResource, id: string, expected: number): Promise<boolean> {
+        if (resource === 'book') await this.keepStored(id, expected, null);
+        return await this.adapters.get(resource).deleteOver(id, expected) !== null;
     }
 
     /**
@@ -624,18 +677,14 @@ export class SyncReconciler {
         await this.applyDownload(round, resource, remote, json, expectedLocal, report);
     }
 
-    /**
-     * Stores the body `json` of `remote` only while this device's entity is still at `expectedLocal` (`null`: none), as
-     * listed, once the Book it replaces is kept when the cloud's version lacks a part of it.
-     */
+    /** Stores the body `json` of `remote` as {@link storeOver} does, over this device's entity as listed at `expectedLocal`. */
     private async applyDownload(
         round: Round, resource: SyncResource, remote: RemoteEntry, json: string, expectedLocal: number | null, report: SyncReport,
     ): Promise<void> {
         const { id, lastActiveAt: listedAt } = remote;
         try {
             const adapter = this.adapters.get(resource);
-            if (resource === 'book' && expectedLocal !== null) await this.keepStored(id, expectedLocal, cleanBookForSync(JSON.parse(json)));
-            const written = await adapter.applyRemoteOver(json, expectedLocal);
+            const written = await this.storeOver(resource, id, json, expectedLocal);
             if (!written) {
                 console.log(`[Sync ${resource} ${id.slice(0, 8)}] changed here since the listing → not downloaded, judged again next sync`);
                 return;

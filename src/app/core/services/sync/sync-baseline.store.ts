@@ -8,6 +8,12 @@ export interface BookBaseline {
     readonly remote: number;
 }
 
+/**
+ * A `remote` that no cloud lists, for a Book whose cloud version this device was to take and has not: the next sync
+ * finds the cloud's version changed, also when it is the one matched before.
+ */
+export const UNSEEN_REMOTE = -1;
+
 /** One sync's baselines: read once when opened, each change stored at once. */
 export interface SyncBaseline {
     get(bookId: string): BookBaseline | undefined;

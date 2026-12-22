@@ -256,10 +256,13 @@ export class SyncService {
     }
 
     /**
-     * Force pull: cloud is the source of truth. List cloud, delete every
-     * local entity not on cloud, then unconditionally download every cloud
-     * entity, rebuilding the baselines. Reloads the active session if its
-     * book id either disappeared or was overwritten.
+     * Force pull: cloud is the source of truth. Download every cloud entity
+     * and delete every local one not on cloud, rebuilding the baselines; a Book
+     * that would lose something is kept first, and one that cannot be kept stays
+     * and is an error in the report. The open session is saved into its Book
+     * before anything else, a failure there rejecting with nothing changed, and
+     * reloaded if its Book either disappeared or was overwritten.
+     * Automatic syncs triggered before it succeeds are dropped.
      *
      * @param opts.skipSnapshot If false (default), build a `forcePull`
      * snapshot of the *local* IDB before overwriting it. Snapshot failure
@@ -267,14 +270,25 @@ export class SyncService {
      */
     async forcePullAll(opts: { skipSnapshot?: boolean } = {}): Promise<ForcePullReport> {
         return this.runExclusive(async () => {
+            await this.saveOpenBook();
             if (!opts.skipSnapshot) {
                 await this.snapshot.createPreOpSnapshot('forcePull', 'local', () => this.reconciler.collectLocalSnapshotPayload());
             }
             const report = await this.runForcePull();
             this.snapshot.runRetentionInBackground();
             this.scheduler.notifySyncCompleted();
+            // Saving the open Book asked for a sync, which would follow a minute later.
+            this.scheduler.cancel();
             return report;
         });
+    }
+
+    /**
+     * Puts what only the open session holds, such as a turn that was stopped, into its Book, where a pull keeps it. The
+     * session can go on in a copy after it, so the current Book is read only then.
+     */
+    private saveOpenBook(): Promise<void> {
+        return this.session.saveCurrentSessionToBook({ bumpTimestamp: false });
     }
 
     private async runForcePull(): Promise<ForcePullReport> {
@@ -344,7 +358,8 @@ export class SyncService {
 
     /**
      * Restore live cloud state from a snapshot, then resync local IDB to
-     * match. Automatic syncs triggered before it ends are dropped; *other devices*
+     * match, as {@link forcePullAll} does, the open session saved before anything else.
+     * Automatic syncs triggered before it ends are dropped; *other devices*
      * are not blocked, so the UI must warn the user to pause auto-sync there.
      *
      * @param opts.skipPreRestoreSnapshot Skip the pre-restore safety
@@ -358,6 +373,7 @@ export class SyncService {
     ): Promise<void> {
         return this.runExclusive(async () => {
             try {
+                await this.saveOpenBook();
                 if (!opts.skipPreRestoreSnapshot) {
                     await this.snapshot.createPreOpSnapshot('preRestore', 'cloud');
                 }

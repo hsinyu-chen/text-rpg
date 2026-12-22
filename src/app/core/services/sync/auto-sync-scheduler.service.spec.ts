@@ -43,6 +43,7 @@ const settle = () => new Promise<void>(resolve => setTimeout(resolve, 10));
 describe('AutoSyncScheduler and SyncService', () => {
     const snackBar = { open: vi.fn() };
     const status = signal<string>('idle');
+    const lastSavedAt = signal(0);
     /** What reached a source, in order. */
     let runs: string[];
     /** What every run waits on before it ends. */
@@ -57,6 +58,7 @@ describe('AutoSyncScheduler and SyncService', () => {
         vi.clearAllMocks();
         vi.spyOn(console, 'warn').mockImplementation(() => undefined);
         status.set('idle');
+        lastSavedAt.set(0);
         runs = [];
         gate = Promise.resolve();
         file = backend('file');
@@ -85,7 +87,17 @@ describe('AutoSyncScheduler and SyncService', () => {
                     },
                 },
                 { provide: SyncConflictResolver, useValue: { resolve: async () => undefined } },
-                { provide: SessionService, useValue: { lastSavedAt: signal(0), currentBookId: signal(null) } },
+                {
+                    provide: SessionService,
+                    useValue: {
+                        lastSavedAt, currentBookId: signal(null),
+                        saveCurrentSessionToBook: async () => {
+                            lastSavedAt.set(Date.now());
+                            // Storage and sources take long enough for the effects to run; the fakes here answer at once.
+                            TestBed.tick();
+                        },
+                    },
+                },
                 { provide: BookRepository, useValue: {} },
                 { provide: CollectionService, useValue: { load: vi.fn(async () => undefined) } },
                 { provide: GameStateService, useValue: { status } },
@@ -250,6 +262,23 @@ describe('AutoSyncScheduler and SyncService', () => {
 
             expect(runs).toEqual(['file force pull']);
         });
+    });
+
+    it.each<[string, () => Promise<unknown>]>([
+        ['a restore', () => sync.restoreSnapshot('snap-1', { skipPreRestoreSnapshot: true })],
+        ['a force pull', () => sync.forcePullAll({ skipSnapshot: true })],
+    ])('%s leaves no sync behind for the save of the open Book it starts with, and the next save has one', async (_what, start) => {
+        vi.useFakeTimers();
+        await start();
+        expect(lastSavedAt()).toBeGreaterThan(0);
+
+        await vi.advanceTimersByTimeAsync(2 * DEBOUNCE_MS);
+        expect(runs).toEqual(['file force pull']);
+
+        lastSavedAt.set(Date.now());
+        TestBed.tick();
+        await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
+        expect(runs).toEqual(['file force pull', 'file push-only']);
     });
 
     describe('the wait after a save', () => {

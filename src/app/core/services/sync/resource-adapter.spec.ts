@@ -4,7 +4,7 @@ import type { Book, Collection } from '../../models/types';
 import { BookRepository } from '../storage/book.repository';
 import { CollectionRepository } from '../storage/collection.repository';
 import type { RowUpdate } from '../storage/idb-bootstrap.service';
-import { ResourceAdapterRegistry } from './resource-adapter';
+import { ResourceAdapterRegistry, UnusableBodyError } from './resource-adapter';
 import type { SyncResource } from './sync.types';
 
 /** A repository's conditional writes over a Map, as one transaction each. */
@@ -57,17 +57,25 @@ describe.each(CASES)('ResourceAdapter of %s, its conditional writes', (resource,
         registry = TestBed.inject(ResourceAdapterRegistry);
     });
 
-    it('writes the cloud body over the stored entity while it is still at the expected time, and resolves it', async () => {
+    it('reads a cloud body of its id, and refuses one that does not parse or is of another id', () => {
+        const adapter = registry.get(resource);
+
+        expect(adapter.parseRemote('x', JSON.stringify(entity(200, 'cloud')))).toEqual(entity(200, 'cloud'));
+        for (const json of ['{"id": "x"', 'null', '[]', '{}']) expect(() => adapter.parseRemote('x', json)).toThrow(UnusableBodyError);
+        expect(() => adapter.parseRemote('y', JSON.stringify(entity(200, 'cloud')))).toThrow(UnusableBodyError);
+    });
+
+    it('writes the cloud version over the stored entity while it is still at the expected time, and resolves it', async () => {
         rows.set('x', entity(100, 'here'));
 
-        const applied = await registry.get(resource).applyRemoteOver(JSON.stringify(entity(200, 'cloud')), 100);
+        const applied = await registry.get(resource).applyRemoteOver(entity(200, 'cloud'), 100);
 
         expect(applied).toEqual(entity(200, 'cloud'));
         expect(rows.get('x')).toEqual(entity(200, 'cloud'));
     });
 
-    it('writes the cloud body when nothing is stored and none was expected', async () => {
-        const applied = await registry.get(resource).applyRemoteOver(JSON.stringify(entity(200, 'cloud')), null);
+    it('writes the cloud version when nothing is stored and none was expected', async () => {
+        const applied = await registry.get(resource).applyRemoteOver(entity(200, 'cloud'), null);
 
         expect(applied).toEqual(entity(200, 'cloud'));
     });
@@ -80,7 +88,7 @@ describe.each(CASES)('ResourceAdapter of %s, its conditional writes', (resource,
         arrange();
         const before = rows.get('x');
 
-        await expect(registry.get(resource).applyRemoteOver(JSON.stringify(entity(200, 'cloud')), expected)).resolves.toBeNull();
+        await expect(registry.get(resource).applyRemoteOver(entity(200, 'cloud'), expected)).resolves.toBeNull();
 
         expect(rows.get('x')).toBe(before);
     });

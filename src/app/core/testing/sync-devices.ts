@@ -62,7 +62,7 @@ export class FakeBlobStore implements BlobStore {
     readonly files = new Map<string, { text: string; meta: BlobMeta; modifiedAt: number }>();
     /** What a listing shows of the metadata stored. */
     listedMeta: (meta: BlobMeta) => BlobMeta = meta => meta;
-    /** Awaited before a read or a write of a Book touches the files; one that rejects fails it. */
+    /** Awaited before a read or a write of a Book touches the files; one that rejects fails it. A copy inside the cloud is neither. */
     beforeRead: (() => Promise<void>) | null = null;
     beforeWrite: (() => Promise<void>) | null = null;
     /** Awaited after a write of a Book has landed; one that rejects loses only the answer. */
@@ -99,8 +99,9 @@ export class FakeBlobStore implements BlobStore {
     }
 
     async copy(srcPath: string, dstPath: string): Promise<void> {
-        const { text, meta } = await this.read(srcPath);
-        await this.write(dstPath, text, meta);
+        const file = this.files.get(srcPath);
+        if (!file) throw new Error(`${srcPath} not found`);
+        this.files.set(dstPath, { ...file, modifiedAt: Date.now() });
     }
 
     async exists(path: string): Promise<boolean> { return this.files.has(path); }
@@ -224,8 +225,9 @@ export class TimeOnlyReconciler implements Pick<SyncReconciler, 'reconcileAll'> 
             for (const { id, deletedAt } of await backend.listTombstones('book')) {
                 if (settled.has(id) || Math.max(timeHere(id), timeThere(id)) > deletedAt) continue;
                 settled.add(id);
-                if (local.delete(id)) {
-                    await adapter.delete(id);
+                if (local.has(id)) {
+                    await adapter.deleteOver(id, timeHere(id));
+                    local.delete(id);
                     deletedBookIds.add(id);
                 }
                 if (direction === 'two-way' && remote.delete(id)) await backend.remove('book', id);
@@ -240,7 +242,7 @@ export class TimeOnlyReconciler implements Pick<SyncReconciler, 'reconcileAll'> 
                 await backend.write('book', id, json, lastActiveAt);
                 totals.uploaded++;
             } else if (direction !== 'push-only') {
-                await adapter.applyRemote(await backend.read('book', id));
+                await adapter.applyRemoteOver(adapter.parseRemote(id, await backend.read('book', id)), here ? timeHere(id) : null);
                 downloadedBookIds.add(id);
                 totals.downloaded++;
             }
@@ -413,9 +415,14 @@ export class SyncDevice {
     play(id: string, text: string): Promise<void> {
         if (this.session.currentBookId() !== id) return this.change(id, book => { book.messages.push(this.message(text)); });
         return this.act(() => {
-            this.injector.get(GameStateService).messages.update(messages => [...messages, this.message(text)]);
+            this.type(text);
             return this.session.saveCurrentSessionToBook();
         });
+    }
+
+    /** Adds `text` to the open session, saving nothing, as a turn that was stopped. */
+    type(text: string): void {
+        this.injector.get(GameStateService).messages.update(messages => [...messages, this.message(text)]);
     }
 
     regenerate(id: string, text: string): Promise<void> {
