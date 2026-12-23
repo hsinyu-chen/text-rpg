@@ -24,6 +24,13 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(fetch(new Request(event.request, { cache: 'no-store' })));
 });
 
+// ngsw answers a request that got no answer with a 504 of its own, which the page
+// cannot tell from a server's. It caches nothing of other origins, so their
+// requests go past it and fail as they do without a service worker.
+self.addEventListener('fetch', (event) => {
+    if (new URL(event.request.url).origin !== self.location.origin) event.stopImmediatePropagation();
+});
+
 importScripts('./ngsw-worker.js');
 
 const inflight = new Map();
