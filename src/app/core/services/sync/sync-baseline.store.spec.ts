@@ -3,7 +3,7 @@ import { TestBed } from '@angular/core/testing';
 import { InMemoryKVStore } from '../../testing/in-memory-kv-store';
 import { KVStore } from '../kv/kv-store';
 import type { BookMark } from './book-containment';
-import { SyncBaselineStore, type BookBaseline } from './sync-baseline.store';
+import { REPLACED_HERE_REMOTE, SyncBaselineStore, type BookBaseline } from './sync-baseline.store';
 
 const KEY = 'sync_baseline_s3:here';
 
@@ -92,6 +92,23 @@ describe('SyncBaselineStore', () => {
         expect(kv.keys().sort()).toEqual(['sync_baseline_s3', 'sync_baseline_s3:here', 'sync_baseline_s3:there']);
     });
 
+    it('has a version put in place by force end the match at every other location, of any source, that knows the Book', () => {
+        const matched: BookMark = { name: 'Act 1', collectionId: 'root', content: '123', parts: 2 };
+        const others = [['s3', 'there'], ['s3', null], ['file', 'here']] as const;
+        for (const [source, location] of others) store.open(source, location).set('b1', { local: 5, remote: 6, matched });
+        store.open('s3', 'there').set('b2', { local: 7, remote: 8 });
+        kv.set('sync_baseline_gdrive', JSON.stringify({ books: { b1: { local: 5, remote: 6, matched } } }));
+
+        store.open('s3', 'here').setReplaced('b1', { local: 10, remote: 20 });
+
+        expect(store.open('s3', 'here').get('b1')).toEqual({ local: 10, remote: 20 });
+        const ended = { local: 5, remote: REPLACED_HERE_REMOTE, matched };
+        for (const [source, location] of others) expect(store.open(source, location).get('b1')).toEqual(ended);
+        expect(store.open('s3', 'there').get('b2')).toEqual({ local: 7, remote: 8 });
+        // Still told as those of a build without locations: the first location opened takes them over.
+        expect(store.open('gdrive', 'here').get('b1')).toEqual(ended);
+    });
+
     describe('those a build without locations stored', () => {
         const earlier = JSON.stringify({ books: { b1: { local: 1, remote: 2 } } });
 
@@ -114,13 +131,18 @@ describe('SyncBaselineStore', () => {
             expect(store.open('s3', null).get('b1')).toEqual({ local: 1, remote: 2 });
         });
 
-        it('go when the location has its own, and to no later one', () => {
+        it.each(['here', 'there', null])('go once a location with an id has its own, whichever is opened next: %s', next => {
             store.open('s3', 'here').set('b1', { local: 5, remote: 5 });
             kv.set('sync_baseline_s3', earlier);
 
-            expect(store.open('s3', 'here').get('b1')).toEqual({ local: 5, remote: 5 });
+            expect(store.open('s3', next).get('b1')).toEqual(next === 'here' ? { local: 5, remote: 5 } : undefined);
             expect(kv.keys()).toEqual([KEY]);
-            expect(store.open('s3', 'there').get('b1')).toBeUndefined();
+        });
+
+        it('go to a location though one of another source has its own', () => {
+            kv.set('sync_baseline_file:here', JSON.stringify({ location: 'here', books: {} }));
+
+            expect(store.open('s3', 'here').get('b1')).toEqual({ local: 1, remote: 2 });
         });
 
         it('stay where they are when the storage refuses the move', () => {

@@ -1,6 +1,6 @@
 import type { Book } from '../../models/types';
 import { contentOf, holdsAllOf, partsOf, type BookMark } from './book-containment';
-import { UNJUDGED_REMOTE, type BookBaseline } from './sync-baseline.store';
+import { REPLACED_HERE_REMOTE, UNJUDGED_REMOTE, type BookBaseline } from './sync-baseline.store';
 import type { SyncDirection } from './sync.types';
 
 /** A Book both sides hold, as one sync sees it. */
@@ -43,7 +43,8 @@ export function judgeVersions({ local, remote, known, direction }: BookPair, her
     const canUpload = direction !== 'pull-only';
     // The listed time can differ from the version's own: cut to whole seconds by a server, or the server's clock for a Book without a time.
     if (cloud.lastActiveAt === local) return 'matched';
-    if (known) {
+    const replacedHere = known?.remote === REPLACED_HERE_REMOTE;
+    if (known && !replacedHere) {
         if (local === known.local && known.remote !== UNJUDGED_REMOTE) return 'download';
         if (cloud.lastActiveAt === known.local) return canUpload ? 'upload' : 'none';
     }
@@ -56,7 +57,7 @@ export function judgeVersions({ local, remote, known, direction }: BookPair, her
     if (matched && !(holdsCloud && heldByCloud)) {
         // The side whose content is the one last matched changed its name or folder only, however much of the other's it lacks or has.
         if (contentOf(here) === matched.content) return direction === 'push-only' ? 'none' : 'download';
-        if (contentOf(cloud) === matched.content) return canUpload ? 'upload' : 'none';
+        if (!replacedHere && contentOf(cloud) === matched.content) return canUpload ? 'upload' : 'none';
         // One within the other that has less than they last matched with had something taken away, by a rewind or with a KB file.
         if (holdsCloud !== heldByCloud && partsOf(holdsCloud ? cloud : here) < matched.parts) return 'conflict';
     }

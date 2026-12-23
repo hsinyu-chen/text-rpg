@@ -42,12 +42,12 @@ import { SyncBaselineStore, type BookBaseline, type SyncBaseline } from '../serv
 import { SyncConflictResolver } from '../services/sync/sync-conflict-resolver.service';
 import { SyncReconciler, type ReconcileResult } from '../services/sync/sync-reconciler.service';
 import { SyncService } from '../services/sync/sync.service';
-import type { SyncBackend, SyncConflict, SyncDirection, SyncReport } from '../services/sync/sync.types';
+import type { SyncBackend, SyncBackendId, SyncConflict, SyncDirection, SyncReport } from '../services/sync/sync.types';
 import { SyncTombstoneTracker } from '../services/sync/tombstone-tracker.service';
 import { InMemoryKVStore } from './in-memory-kv-store';
 
 /** What the key of the baselines of every location begins with. */
-const BASELINE_KEYS = 'sync_baseline_s3';
+const BASELINE_KEYS = 'sync_baseline_';
 
 export function buildBook(id: string, overrides: Partial<Book> = {}): Book {
     return cleanBookForSync({ id, name: id, collectionId: 'root', createdAt: 1, ...overrides });
@@ -63,6 +63,8 @@ export function textsOf(book: Book): string[] {
 
 /** A cloud's files in memory. */
 export class FakeBlobStore implements BlobStore {
+    /** The kind of source a device syncs with it as. */
+    backendId: SyncBackendId = 's3';
     readonly files = new Map<string, { text: string; meta: BlobMeta; modifiedAt: number }>();
     /** What a listing shows of the metadata stored. */
     listedMeta: (meta: BlobMeta) => BlobMeta = meta => meta;
@@ -131,7 +133,7 @@ export class FakeBlobStore implements BlobStore {
 
 function backendOver(blob: FakeBlobStore): SyncBackend {
     return new GenericSyncBackend({
-        id: 's3', label: 'Fake', authActionLabel: '', supportsBackgroundSync: true, blob,
+        id: blob.backendId, label: 'Fake', authActionLabel: '', supportsBackgroundSync: true, blob,
         lifecycle: {
             isReady: () => true, isAuthenticated: () => true, authenticate: async () => undefined, initAsync: async () => undefined, configFingerprint: () => 'fake',
         },
@@ -378,7 +380,7 @@ export class SyncDevice {
             { provide: BookRepository, useValue: bookRepositoryOver(this.books) },
             { provide: CollectionRepository, useValue: rowsOver(this.collections, cleanCollectionForSync) },
             { provide: BookBackupRepository, useValue: backupRepositoryOver(this.kept, this.everKept) },
-            { provide: SyncBackendResolver, useValue: { activeBackendId: () => 's3', getActiveBackend: async () => backendOver(this.cloud) } },
+            { provide: SyncBackendResolver, useValue: { activeBackendId: () => this.cloud.backendId, getActiveBackend: async () => backendOver(this.cloud) } },
             { provide: AutoSyncScheduler, useValue: { register: vi.fn(), notifySyncCompleted: vi.fn(), cancel: vi.fn(), activeDirection: () => this.direction, recordRun: vi.fn() } },
             { provide: PromptCloudSyncService, useValue: { registerBackendResolver: vi.fn() } },
             { provide: GameStateService, useValue: sessionMemory() },
@@ -428,7 +430,7 @@ export class SyncDevice {
     /** Those of the cloud it syncs with. */
     private baselines(): SyncBaseline {
         const file = this.cloud.files.get(LOCATION_KEY);
-        return this.injector.get(SyncBaselineStore).open('s3', file ? (JSON.parse(file.text) as { id: string }).id : null);
+        return this.injector.get(SyncBaselineStore).open(this.cloud.backendId, file ? (JSON.parse(file.text) as { id: string }).id : null);
     }
 
     book(id: string): Book {

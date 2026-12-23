@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Book } from '../../models/types';
 import { SyncWorld, textsOf, type FakeBlobStore, type SyncDevice } from '../../testing/sync-devices';
 import { LOCATION_KEY } from './layout/sync-paths';
-import type { SyncDirection } from './sync.types';
+import type { SyncBackendId, SyncDirection } from './sync.types';
 
 const DIRECTIONS: readonly SyncDirection[] = ['two-way', 'pull-only', 'push-only'];
 const STARTED = 'X: first second kb';
@@ -101,6 +101,127 @@ describe('A device that syncs at two places', () => {
 
             expect(await syncAt(d, home)).toEqual({ conflicts: [], here: [], cloud: [] });
         });
+    });
+
+    describe('and has the version of one replace the one here by force', () => {
+        const OLDER_COPY = 'X (copy): first second kb';
+        const FULLER = 'X: first second b1 kb';
+        const force = async () => { d.cloud = home; world.tick(); await d.act(() => d.sync.forcePullAll()); };
+        const FORCED: readonly (readonly [string, SyncBackendId, (snapshot: string) => Promise<void>])[] = (['s3', 'file'] as const).flatMap(source => [
+            ['a force pull', source, force] as const,
+            ['a restore', source, async (snapshot: string) => { d.cloud = home; world.tick(); await d.act(() => d.sync.restoreSnapshot(snapshot)); }] as const,
+        ]);
+        const LEFT_OFF: Readonly<Record<SyncDirection, { conflicts: string[]; here: string[]; cloud: string[] }>> = {
+            'two-way': { conflicts: ['kept'], here: [OLDER_COPY, FULLER], cloud: [OLDER_COPY, FULLER] },
+            'pull-only': { conflicts: ['kept'], here: [OLDER_COPY, FULLER], cloud: [FULLER] },
+            'push-only': { conflicts: ['left'], here: [STARTED], cloud: [FULLER] },
+        };
+
+        it.each(FORCED.flatMap(([what, source, replace]) => DIRECTIONS.map(direction => [what, source, direction, replace] as const)))(
+            'keeps the newer turns of the other after %s, the other on %s, %s', async (_what, source, direction, replace) => {
+                const there = world.addCloud();
+                there.backendId = source;
+                await syncAt(d, there);
+                d.cloud = home;
+                const snapshot = await d.snapshot();
+                await d.play('X', 'b1');
+                await syncAt(d, there);
+
+                await replace(snapshot);
+
+                expect(shown(d.books.values())).toEqual([STARTED]);
+                expect(await syncAt(d, there, direction)).toEqual(LEFT_OFF[direction]);
+            },
+        );
+
+        it.each(DIRECTIONS)('keeps them when the Book was not here any more, its deletion waiting, %s', async direction => {
+            await d.play('X', 'b1');
+            await syncAt(d, away);
+            await d.remove('X');
+
+            await force();
+
+            expect(await syncAt(d, away, direction)).toEqual(LEFT_OFF[direction]);
+        });
+
+        it.each(DIRECTIONS)('goes on with the version that has all of the other, %s', async direction => {
+            await d.play('X', 'b1');
+            await syncAt(d, away);
+            await syncAt(d, home);
+            await syncAt(other, home);
+            await other.play('X', 'c1');
+            await syncAt(other, home);
+
+            await force();
+
+            const all = ['X: first second b1 c1 kb'];
+            expect(await syncAt(d, away, direction)).toEqual({ conflicts: [], here: all, cloud: direction === 'pull-only' ? [FULLER] : all });
+        });
+
+        it.each(DIRECTIONS)('takes nothing from the other when it deleted the Book here, %s', async direction => {
+            await d.play('X', 'b1');
+            await syncAt(d, away);
+            await other.remove('X');
+            await syncAt(other, home);
+
+            await force();
+
+            expect(shown(d.books.values())).toEqual([]);
+            expect(await syncAt(d, away, direction)).toEqual({ conflicts: [], here: direction === 'push-only' ? [] : [FULLER], cloud: [FULLER] });
+        });
+
+        it('keeps both when it brings back the version a push-only sync left unjudged next to another one', async () => {
+            const there = world.addCloud();
+            await other.regenerate('X', 'e1');
+            await syncAt(other, there);
+            await syncAt(d, there, 'push-only');
+            await d.play('X', 'b1');
+
+            await force();
+
+            const both = [OLDER_COPY, 'X: first e1 kb'];
+            expect(await syncAt(d, there)).toEqual({ conflicts: ['kept'], here: both, cloud: both });
+        });
+
+        it.each(DIRECTIONS)('takes the version of the other that only goes on from the one it brought, %s', async direction => {
+            await syncAt(other, away);
+            await other.play('X', 'c1');
+            await syncAt(other, away);
+            await d.play('X', 'b1');
+
+            await force();
+
+            const on = ['X: first second c1 kb'];
+            expect(await syncAt(d, away, direction)).toEqual({ conflicts: [], here: direction === 'push-only' ? [STARTED] : on, cloud: on });
+        });
+
+        it('leaves the version of the other there when the Book is deleted here after it', async () => {
+            await d.play('X', 'b1');
+            await syncAt(d, away);
+
+            await force();
+            await d.remove('X');
+
+            expect(await syncAt(d, away)).toEqual({ conflicts: [], here: [FULLER], cloud: [FULLER] });
+        });
+
+        it('takes a rewind made after it left the Book as it was for one', async () => {
+            await force();
+            await d.rewind('X');
+
+            expect(await syncAt(d, away)).toEqual({ conflicts: [], here: ['X: first kb'], cloud: ['X: first kb'] });
+        });
+    });
+
+    it('uploads a rewind of the version a push-only sync left unjudged once the cloud has that version', async () => {
+        d.forgetBaselines();
+        await other.play('X', 'c1');
+        await syncAt(other, home);
+        await syncAt(d, home, 'push-only');
+        home.putBook(d.book('X'));
+        await d.rewind('X');
+
+        expect(await syncAt(d, home, 'push-only')).toEqual({ conflicts: [], here: ['X: first kb'], cloud: ['X: first kb'] });
     });
 
     it.each(DIRECTIONS)('keeps its turns when the cloud was emptied and filled again by a device without them, %s', async direction => {
@@ -221,6 +342,7 @@ describe('A device that syncs at two places', () => {
         });
 
         it.each<[string, () => Promise<void>]>([
+            ['a tab of such a build synced last', async () => undefined],
             ['a tab of such a build syncs on', async () => { await syncAt(d, home); }],
             ['it went back to such a build and forth again', async () => { await syncEarlier(); await d.play('X', 'b2'); await syncAt(d, home); }],
         ])('lets no older version at a new place replace its turns after %s', async (_what, meanwhile) => {

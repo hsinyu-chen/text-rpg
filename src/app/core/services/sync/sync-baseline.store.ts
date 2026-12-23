@@ -31,10 +31,18 @@ export const UNSEEN_REMOTE = -1;
  */
 export const UNJUDGED_REMOTE = -2;
 
+/**
+ * A `remote` that no cloud lists, for a Book whose version here a force pull or a restore at another location replaced:
+ * this device did not move on from the version in the cloud, so what `matched` tells is all that counts, not the times.
+ */
+export const REPLACED_HERE_REMOTE = -3;
+
 /** One sync's baselines: read once when opened, each change stored at once. */
 export interface SyncBaseline {
     get(bookId: string): BookBaseline | undefined;
     set(bookId: string, baseline: BookBaseline): void;
+    /** {@link set} for a version that a force pull or a restore put in place of the one here: the Book becomes {@link REPLACED_HERE_REMOTE} at every other location that knows it. */
+    setReplaced(bookId: string, baseline: BookBaseline): void;
     /** Forgets every Book it holds that is not in `bookIds`. */
     retainOnly(bookIds: ReadonlySet<string>): void;
 }
@@ -101,6 +109,20 @@ class StoredBaseline implements SyncBaseline {
         this.store(stored => stored.set(bookId, baseline));
     }
 
+    setReplaced(bookId: string, baseline: BookBaseline): void {
+        this.set(bookId, baseline);
+        for (const key of this.kv.keys()) {
+            if (!key.startsWith(BASELINE_KEY_PREFIX) || key === this.key) continue;
+            const raw = this.kv.get(key);
+            const books = parseBaselines(raw);
+            const known = books.get(bookId);
+            if (!raw || !known) continue;
+            // Not named when the value names none: that is how the baselines of a build without sync locations are told.
+            const { location } = JSON.parse(raw) as { location?: string | null };
+            this.write(key, location, books.set(bookId, { ...known, remote: REPLACED_HERE_REMOTE }));
+        }
+    }
+
     retainOnly(bookIds: ReadonlySet<string>): void {
         const gone = [...this.books.keys()].filter(bookId => !bookIds.has(bookId));
         if (gone.length === 0) return;
@@ -119,8 +141,12 @@ class StoredBaseline implements SyncBaseline {
     private store(change: (stored: Map<string, BookBaseline>) => void): void {
         const stored = this.read();
         change(stored);
+        this.write(this.key, this.location, stored);
+    }
+
+    private write(key: string, location: string | null | undefined, books: ReadonlyMap<string, BookBaseline>): void {
         try {
-            this.kv.set(this.key, JSON.stringify({ location: this.location, books: Object.fromEntries(stored) }));
+            this.kv.set(key, JSON.stringify({ location, books: Object.fromEntries(books) }));
         } catch (e) {
             console.error('[SyncBaselineStore] Storing the baselines failed', e);
         }
@@ -137,20 +163,20 @@ export class SyncBaselineStore {
 
     open(backendId: SyncBackendId, location: string | null): SyncBaseline {
         const withoutId = BASELINE_KEY_PREFIX + backendId;
-        if (location === null) return new StoredBaseline(this.kv, withoutId, null);
-        const key = `${withoutId}:${location}`;
-        this.takeOver(withoutId, key);
+        const key = location === null ? withoutId : `${withoutId}:${location}`;
+        this.settleUnnamed(withoutId, key);
         return new StoredBaseline(this.kv, key, location);
     }
 
     /**
-     * Moves the baselines a build without sync locations left at `from` to `to`. When that location has its own they go:
-     * they may be of any location, and at another one they would have an older version replace this device's.
+     * Moves the baselines a build without sync locations left at `from` to `to`, the location opened. Once a location with an
+     * id has its own they go: they may be of any location, and at another one they would have an older version replace this device's.
      */
-    private takeOver(from: string, to: string): void {
+    private settleUnnamed(from: string, to: string): void {
         const raw = this.kv.get(from);
         if (raw === null || !isWithoutLocation(raw)) return;
-        if (this.kv.get(to) === null) {
+        if (!this.kv.keys().some(key => key.startsWith(`${from}:`))) {
+            if (to === from) return;
             try {
                 this.kv.set(to, raw);
             } catch (e) {

@@ -202,8 +202,8 @@ export class SyncReconciler {
      * and is an error in the report.
      *
      * Records each Book it downloads in `baseline`, and each one it leaves for the next sync to download
-     * ({@link UNSEEN_REMOTE}); once the Books are pulled, forgets the Books the cloud does not have. A list that fails
-     * leaves `baseline` as it was.
+     * ({@link UNSEEN_REMOTE}); one whose version here it changes is no longer matched at any other location. Once the Books
+     * are pulled, forgets the Books the cloud does not have. A list that fails leaves `baseline` as it was.
      */
     async forcePullAll(backend: SyncBackend, activeBookId: string | null, baseline: SyncBaseline): Promise<ForcePullResult> {
         const report: ForcePullReport = { downloaded: 0, deletedLocal: 0, errors: [] };
@@ -221,11 +221,14 @@ export class SyncReconciler {
             for (const { id, lastActiveAt } of remoteList) {
                 try {
                     const json = await backend.read(resource, id);
-                    const written = await this.storeOver(resource, adapter.parseRemote(id, json), await this.storedTime(resource, id));
+                    const before = await this.storedTime(resource, id);
+                    const written = await this.storeOver(resource, adapter.parseRemote(id, json), before);
                     if (!written) throw new Error('Changed on this device during the pull');
                     report.downloaded++;
                     if (resource === 'book') {
-                        baseline.set(id, baselineOf(written as Book, lastActiveAt));
+                        const pulled = baselineOf(written as Book, lastActiveAt);
+                        if (pulled.local === before) baseline.set(id, pulled);
+                        else baseline.setReplaced(id, pulled);
                         if (id === activeBookId) activeBookOverwritten = true;
                     }
                 } catch (e) {
