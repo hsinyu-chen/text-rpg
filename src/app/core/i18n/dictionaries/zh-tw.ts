@@ -980,7 +980,7 @@ export const zhTW: TranslationDict = {
         repeatedErrors: {
             named: '自動同步一直失敗：{{names}}。這台和雲端的內容可能不一樣。原因：{{message}}',
             more: '自動同步有 {{count}} 個項目一直失敗，包括{{names}}。這台和雲端的內容可能不一樣。第一個原因：{{message}}',
-            unnamed: '自動同步有 {{count}} 個項目一直失敗，這台沒有它們的名稱。這台和雲端的內容可能不一樣。第一個原因：{{message}}',
+            unnamed: '自動同步有 {{count}} 個項目一直失敗，這台查不到名稱。這台和雲端的內容可能不一樣。第一個原因：{{message}}',
             unlisted: '自動同步讀不到雲端的刪除紀錄，所以有書或分類沒有同步。原因：{{message}}',
         },
         autoSync: {

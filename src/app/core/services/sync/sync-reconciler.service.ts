@@ -7,7 +7,7 @@ import {
 import { BookRepository } from '../storage/book.repository';
 import { errMsg } from './error.util';
 import { PendingDeletion, SyncTombstoneTracker } from './tombstone-tracker.service';
-import { ResourceAdapter, ResourceAdapterRegistry, SyncEntity, UnusableBodyError } from './resource-adapter';
+import { ResourceAdapter, ResourceAdapterRegistry, SyncEntity, UnusableBodyError, readBody } from './resource-adapter';
 import { BookBackupService } from './book-backup.service';
 import { hasDamagedPart, holdsAllOf } from './book-containment';
 import { BookPair, deletionTime, judgeTimes, judgeVersions, mergeLabels, timeAfter, type BookLabels } from './book-direction';
@@ -580,11 +580,11 @@ export class SyncReconciler {
         }
         let cloud: Book;
         try {
-            cloud = cleanBookForSync(JSON.parse(json));
+            cloud = readBody(json, cleanBookForSync);
         } catch (e) {
             // A body that does not parse holds nothing to protect, but only a version the cloud has not had replaces it.
             if (round.direction !== 'pull-only' && pair.local !== pair.known?.local) await this.uploadEntity(round, 'book', local, report);
-            else this.fail(report, { resource: 'book', id, op: 'download' }, 'The cloud version is not valid JSON', e);
+            else this.fail(report, { resource: 'book', id, op: 'download' }, 'Neither side changed', e);
             return;
         }
 

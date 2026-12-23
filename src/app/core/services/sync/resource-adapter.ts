@@ -13,13 +13,17 @@ export type SyncEntity = Book | Collection;
 /** A body in the cloud that is not what its name says, so that nothing here gives way to it. */
 export class UnusableBodyError extends Error {}
 
-function parseBody<T extends SyncEntity>(id: string, json: string, clean: (input: unknown) => T): T {
-    let entity: T;
+/** The entity in the cloud's body `json`, cleaned, whatever its id and parts; throws an {@link UnusableBodyError} when it does not parse. */
+export function readBody<T extends SyncEntity>(json: string, clean: (input: unknown) => T): T {
     try {
-        entity = clean(JSON.parse(json));
+        return clean(JSON.parse(json));
     } catch (e) {
         throw new UnusableBodyError(`The cloud version is not valid JSON: ${errMsg(e)}`);
     }
+}
+
+function parseBody<T extends SyncEntity>(id: string, json: string, clean: (input: unknown) => T): T {
+    const entity = readBody(json, clean);
     if (entity.id !== id) throw new UnusableBodyError(`The cloud version is not of this id but of "${entity.id}"`);
     return entity;
 }

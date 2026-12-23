@@ -20,6 +20,11 @@ describe('syncErrorText', () => {
         expect(syncErrorText({ errors, names }, translate)).toBe(text);
     });
 
+    it('has a Chinese text for items without a name that reads as well for one', () => {
+        const { repeatedErrors } = UI_LOCALES.find(l => l.id === 'zh-TW')!.dictionary['sync'] as unknown as { repeatedErrors: Record<string, string> };
+        expect(repeatedErrors['unnamed']).toMatch(/^自動同步有 \{\{count\}\} 個項目一直失敗，這台查不到名稱。/);
+    });
+
     it('has a text in every language for each key', () => {
         for (const { dictionary } of UI_LOCALES) {
             const { repeatedErrors } = dictionary['sync'] as unknown as { repeatedErrors: Record<string, string> };

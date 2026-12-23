@@ -346,14 +346,26 @@ describe('Restoring a snapshot and forcing a pull', () => {
             expect([a.books, a.kept.size]).toEqual([before, 0]);
         });
 
-        it('makes no conflict of a Book changed here', async () => {
-            await a.play('X', 'unsent');
-            put(other);
+        it.each([true, false])('is said not to be valid JSON when it does not parse, with the Book here: %s', async here => {
+            if (!here) a.books.clear();
+            put('{"id": "X", "mess');
 
             const report = await a.runSync();
 
-            expect(report).toMatchObject({ conflicts: [], errors: [{ resource: 'book', id: 'X', op: 'download' }] });
-            expect([[...a.books.keys()], cloud.files.get('books/X.json')!.text]).toEqual([['X'], other]);
+            expect(report.errors.map(e => e.message)).toEqual([expect.stringMatching(/^The cloud version is not valid JSON: ./)]);
+        });
+
+        it.each([
+            [other, /^The cloud version is not of this id but of "Y"$/],
+            [damaged, /damaged message or file$/],
+        ])('makes no conflict of a Book changed here, and is not uploaded over: %s', async (text, message) => {
+            await a.play('X', 'unsent');
+            put(text);
+
+            const report = await a.runSync();
+
+            expect(report).toMatchObject({ uploaded: 0, conflicts: [], errors: [{ resource: 'book', id: 'X', op: 'download', message: expect.stringMatching(message) }] });
+            expect([[...a.books.keys()], cloud.files.get('books/X.json')!.text]).toEqual([['X'], text]);
         });
     });
 

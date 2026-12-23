@@ -354,7 +354,7 @@ describe('SyncReconciler over a Book both sides hold', () => {
 
             const report = await device.runSync(direction);
 
-            expect(report.errors).toHaveLength(overwritten ? 0 : 1);
+            expect(report.errors.map(e => e.message)).toEqual(overwritten ? [] : [expect.stringMatching(/^The cloud version is not valid JSON: ./)]);
             expect(cloud.files.get('books/X.json')!.text === '{"id":').toBe(!overwritten);
             expect(device.texts('X')).toEqual(['a', 'b']);
             expect(device.kept.size).toBe(0);
