@@ -21,6 +21,7 @@ import { PostProcessorService } from '@app/core/services/post-processor.service'
 import { ALL_PROMPT_TYPES, InjectionService, PromptType } from '@app/core/services/injection.service';
 import { LoadingService } from '@app/core/services/loading.service';
 import { DialogService } from '@app/core/services/dialog.service';
+import { normalizeText } from '@app/core/utils/normalize-text.util';
 import { PromptDiffDialogComponent } from '../prompt-diff-dialog/prompt-diff-dialog.component';
 import { MatBadgeModule } from '@angular/material/badge';
 import { ProfileManagementController } from './profile-management-controller';
@@ -323,7 +324,7 @@ export class ChatConfigDialogComponent {
 
     onValueChange(content: string): void {
         const type = this.activeType();
-        const originalContent = this.getContentForType(type);
+        const originalContent = normalizeText(this.getContentForType(type));
         const isDirty = content !== originalContent;
 
         if (this.dirtyState().get(type) !== isDirty) {

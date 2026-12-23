@@ -13,6 +13,7 @@ import {
 } from '@angular/core';
 import { ControlValueAccessor, NG_VALUE_ACCESSOR } from '@angular/forms';
 import { MonacoLoaderService } from '@app/core/services/monaco-loader.service';
+import { normalizeText } from '@app/core/utils/normalize-text.util';
 
 const DEFAULT_OPTIONS = {
     theme: 'vs-dark',
@@ -213,7 +214,7 @@ export class MonacoEditorComponent implements OnDestroy, ControlValueAccessor {
                 }
                 if (modifiedModel) {
                     this.contentChangeDisposable = modifiedModel.onDidChangeContent(() => {
-                        const value = modifiedModel.getValue();
+                        const value = this.textOf(modifiedModel);
                         this._value = value;
                         this._onChange(value);
                         this.valueChange.emit(value);
@@ -252,20 +253,21 @@ export class MonacoEditorComponent implements OnDestroy, ControlValueAccessor {
                 }
             }
 
-            (this.editor as import('monaco-editor').editor.IStandaloneCodeEditor).onDidChangeModelContent(() => {
-                const value = (this.editor as import('monaco-editor').editor.IStandaloneCodeEditor).getValue();
+            const codeEditor = this.editor as import('monaco-editor').editor.IStandaloneCodeEditor;
+            codeEditor.onDidChangeModelContent(() => {
+                const value = this.textOf(codeEditor.getModel()!);
                 this._value = value;
                 this._onChange(value);
                 this.valueChange.emit(value);
             });
 
-            (this.editor as import('monaco-editor').editor.IStandaloneCodeEditor).onDidBlurEditorText(() => {
+            codeEditor.onDidBlurEditorText(() => {
                 this._onTouched();
             });
 
             // Same selection capture as the diff editor, so a plain/multi-model
             // editor can also drive hunk calibration.
-            this.attachSelectionListeners(this.editor as import('monaco-editor').editor.IStandaloneCodeEditor);
+            this.attachSelectionListeners(codeEditor);
         }
 
         // Always use our ResizeObserver with explicit dimensions to prevent DiffEditor collapse
@@ -292,7 +294,7 @@ export class MonacoEditorComponent implements OnDestroy, ControlValueAccessor {
             const model = codeEditor.getModel();
             if (selection && model && !selection.isEmpty()) {
                 this.selectionChange.emit({
-                    text: model.getValueInRange(selection),
+                    text: this.textOf(model, selection),
                     startLineNumber: selection.startLineNumber,
                     endLineNumber: selection.endLineNumber,
                 });
@@ -304,9 +306,16 @@ export class MonacoEditorComponent implements OnDestroy, ControlValueAccessor {
         this.disposables.push(codeEditor.onKeyUp(() => emit()));
     }
 
-    private updateDiffModels(original: string, modified: string) {
+    /** The text of `model`, or of `range` in it, with LF line ends: on Windows Monaco gives a model of one line CRLF ones. */
+    private textOf(model: import('monaco-editor').editor.ITextModel, range?: import('monaco-editor').IRange): string {
+        const { LF } = window.monaco.editor.EndOfLinePreference;
+        return range ? model.getValueInRange(range, LF) : model.getValue(LF);
+    }
+
+    private updateDiffModels(originalText: string, modified: string) {
         if (!this.editor || !this.isDiff()) return;
 
+        const original = normalizeText(originalText);
         const monaco = window.monaco;
         const diffEditor = this.editor as import('monaco-editor').editor.IStandaloneDiffEditor;
         const oldModels = diffEditor.getModel();
@@ -315,10 +324,10 @@ export class MonacoEditorComponent implements OnDestroy, ControlValueAccessor {
         // Optimization: If models already exist with correct language, just update values
         // This prevents 'no diff result available' race conditions in the worker
         if (oldModels && oldModels.original.getLanguageId() === lang && oldModels.modified.getLanguageId() === lang) {
-            if (oldModels.original.getValue() !== original) {
+            if (this.textOf(oldModels.original) !== original) {
                 oldModels.original.setValue(original);
             }
-            if (oldModels.modified.getValue() !== modified) {
+            if (this.textOf(oldModels.modified) !== modified) {
                 oldModels.modified.setValue(modified);
             }
             return;
@@ -370,9 +379,7 @@ export class MonacoEditorComponent implements OnDestroy, ControlValueAccessor {
             const current = diffEditor.getModel();
             if (current?.original === original && current?.modified === modified) return;
             diffEditor.setModel({ original, modified });
-            this._value = modified.getValue();
-
-
+            this._value = this.textOf(modified);
             return;
         }
 
@@ -390,8 +397,7 @@ export class MonacoEditorComponent implements OnDestroy, ControlValueAccessor {
         // Only switch if it's a different model
         if (currentModel !== model) {
             codeEditor.setModel(model);
-            this._value = model.getValue();
-
+            this._value = this.textOf(model);
         }
     }
 
@@ -433,7 +439,8 @@ export class MonacoEditorComponent implements OnDestroy, ControlValueAccessor {
 
     /** Get current value of a specific file model */
     getFileContent(fileName: string): string | undefined {
-        return this.multiModelMap.get(fileName)?.getValue();
+        const model = this.multiModelMap.get(fileName);
+        return model && this.textOf(model);
     }
 
     /** Update content of a specific file model (for replace functionality) */
@@ -610,7 +617,7 @@ export class MonacoEditorComponent implements OnDestroy, ControlValueAccessor {
 
     // ControlValueAccessor methods
     writeValue(value: unknown): void {
-        this._value = (value as string) || '';
+        this._value = normalizeText((value as string) || '');
         if (!this.isInitialized() || !this.editor) return;
         // Multi-file diff: per-file content is driven by switchToFile/files map,
         // not by a single editor-wide value. Ignore writeValue here.
@@ -620,7 +627,8 @@ export class MonacoEditorComponent implements OnDestroy, ControlValueAccessor {
             return;
         }
         const codeEditor = this.editor as import('monaco-editor').editor.IStandaloneCodeEditor;
-        if (codeEditor.getValue() !== this._value) {
+        const model = codeEditor.getModel();
+        if (model && this.textOf(model) !== this._value) {
             codeEditor.setValue(this._value);
         }
     }

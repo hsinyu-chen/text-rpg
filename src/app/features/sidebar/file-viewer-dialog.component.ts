@@ -24,6 +24,7 @@ import { validateStatsYaml } from '@app/core/services/stats/stats-validation.uti
 import { getLocale } from '@app/core/constants/locales';
 import { AppConfigStore } from '@app/core/services/app-config-store';
 import { findAtxHeadings } from '@app/core/utils/markdown.util';
+import { normalizeText } from '@app/core/utils/normalize-text.util';
 import { FileSearchEngine, type SearchResult } from './file-search/file-search-engine';
 import { I18nService, TranslatePipe } from '@app/core/i18n';
 
@@ -143,7 +144,7 @@ export class FileViewerDialogComponent implements OnDestroy {
    * Used as the "original" side of the multi-file diff editor in the agent tab.
    * Updated only when a file is successfully saved.
    */
-  dbBaselineSnapshot = signal<Map<string, string>>(new Map(this.data.files));
+  dbBaselineSnapshot = signal<Map<string, string>>(new Map());
 
   // Reactive set of file names. data.files is a plain Map (content store, not
   // a signal), so create/delete must drive the sidebar list through this
@@ -200,8 +201,10 @@ export class FileViewerDialogComponent implements OnDestroy {
   constructor() {
     // Defensive copy: sidebar passes state.loadedFiles() by reference, so
     // every keystroke would otherwise mutate the caller's Map and persist
-    // unsaved edits across cancel + reopen.
-    this.data.files = new Map(this.data.files);
+    // unsaved edits across cancel + reopen. Normalized as the editor gives
+    // its text, so an edit undone in a CRLF file leaves nothing unsaved.
+    this.data.files = new Map(Array.from(this.data.files, ([name, text]) => [name, normalizeText(text)]));
+    this.dbBaselineSnapshot.set(new Map(this.data.files));
 
     this.searchEngine.bind(this.data.files, (fileName, content) => {
       this.editorRef()?.updateFileContent(fileName, content);

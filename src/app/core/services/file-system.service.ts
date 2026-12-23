@@ -5,6 +5,7 @@ import { FileSystemWindow } from '../models/types';
 import { FileRepository } from './storage/file.repository';
 import { LOCALES } from '../constants/locales';
 import { FILENAME_MIGRATIONS } from '../constants/migrations';
+import { normalizeText } from '../utils/normalize-text.util';
 import { readFileText } from './sync/fsa-utils';
 
 /** Why a folder load was refused: the folder cannot be listed, or it holds no story file. */
@@ -28,16 +29,6 @@ export class FileSystemService {
 
     private http = inject(HttpClient);
     private files = inject(FileRepository);
-
-
-    /**
-     * Helper to normalize file content:
-     * 1. Remove BOM
-     * 2. Convert CRLF to LF
-     */
-    private normalizeContent(content: string): string {
-        return content.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
-    }
 
     /**
      * Prompts the user to select a directory using the File System Access API.
@@ -77,7 +68,7 @@ export class FileSystemService {
         const read = new Map<string, string>();
         for (const filename of storyFiles) {
             const text = await this.readStoryFile(dir, filename);
-            if (text !== null) read.set(filename, this.normalizeContent(text));
+            if (text !== null) read.set(filename, normalizeText(text));
         }
         // A folder moved away part-way reads as lacking every file after that point, so it must still list.
         await this.ensureListable(dir);
@@ -123,7 +114,7 @@ export class FileSystemService {
             const fileHandle = await handle.getFileHandle(filename);
             const file = await fileHandle.getFile();
             const raw = await file.text();
-            return this.normalizeContent(raw);
+            return normalizeText(raw);
         } catch (err) {
             console.warn(`File ${filename} not found in selected directory.`);
             throw err;
@@ -138,7 +129,7 @@ export class FileSystemService {
     async getFallbackContent(path: string): Promise<string> {
         const cacheBuster = `?t=${Date.now()}`;
         const raw = await firstValueFrom(this.http.get(path + cacheBuster, { responseType: 'text' }));
-        return this.normalizeContent(raw);
+        return normalizeText(raw);
     }
 
     /**

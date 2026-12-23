@@ -14,6 +14,7 @@ import { CORE_MAT } from '@app/shared/material/material-groups';
 import { ConfirmDialogComponent, ConfirmDialogData } from '../confirm-dialog/confirm-dialog.component';
 import { GAME_INTENTS } from '@app/core/constants/game-intents';
 import { getCoreFilenames } from '@app/core/constants/engine-protocol';
+import { normalizeText } from '@app/core/utils/normalize-text.util';
 import { I18nService, TranslatePipe } from '@app/core/i18n';
 
 /**
@@ -131,7 +132,8 @@ export class AutoUpdateDialogComponent {
     const groups: DialogGroup[] = [];
     for (const [fileName, fileUpdates] of map) {
       const exists = files.has(fileName);
-      const originalContent = files.get(fileName) ?? '';
+      // As the editor gives its text back: a difference from it counts as a manual edit.
+      const originalContent = normalizeText(files.get(fileName) ?? '');
       const processed = this.fileUpdate.preprocessUpdates(fileUpdates, fileName, originalContent);
 
       // Pre-compose the applied result so the editor opens on it instead of

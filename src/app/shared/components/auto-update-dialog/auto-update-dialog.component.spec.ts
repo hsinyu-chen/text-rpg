@@ -70,12 +70,12 @@ describe('AutoUpdateDialogComponent updates', () => {
         FileSystemService,
         { provide: HttpClient, useValue: {} },
         { provide: FileRepository, useValue: { get: async (name: string) => ofOther.get(name) } },
-        { provide: MAT_DIALOG_DATA, useValue: { updates: ['kb.md', 'empty.md', 'new.md', 'only-here.md'].map(update) } },
+        { provide: MAT_DIALOG_DATA, useValue: { updates: ['kb.md', 'empty.md', 'new.md', 'only-here.md', 'crlf.md'].map(update) } },
         { provide: AppConfigStore, useValue: { outputLanguage: signal('en') } },
         { provide: GameStateService, useValue: {
           hasStatsYaml: signal(false),
           messages: signal([]),
-          loadedFiles: signal(new Map([['kb.md', 'played: old'], ['empty.md', ''], ['only-here.md', 'played: old']])),
+          loadedFiles: signal(new Map([['kb.md', 'played: old'], ['empty.md', ''], ['only-here.md', 'played: old'], ['crlf.md', 'a\r\nold\r\nb']])),
         } },
         { provide: I18nService, useValue: { translate: (k: string) => k } },
         ...[MatDialogRef, MatDialog, MatSnackBar].map(token => ({ provide: token, useValue: {} })),
@@ -89,6 +89,8 @@ describe('AutoUpdateDialogComponent updates', () => {
       ['empty.md', '', true, ''],
       ['new.md', '', false, ''],
       ['only-here.md', 'played: old', true, 'played: new'],
+      // LF line ends, as the editor gives the text back.
+      ['crlf.md', 'a\nold\nb', true, 'a\nnew\nb'],
     ]);
   });
 });
