@@ -72,7 +72,7 @@ describe('SyncReconciler over a Book both sides hold', () => {
             here: device.texts('X'), cloud: textsOf(cloud.book('X')!), copies: device.copies().map(textsOf),
             copiesInCloud: cloud.books().filter(b => b.id !== 'X').map(textsOf), kept: device.everKept.map(k => [k.side, textsOf(k.book)]), baseline: device.baseline('X'),
         };
-        const unmoved = { here: textsOf(here), cloud: textsOf(there), copies: [], copiesInCloud: [], kept: [], baseline: known };
+        const unmoved = { here: textsOf(here), cloud: textsOf(there), copies: [], copiesInCloud: [], kept: [], baseline: known && { local: known.local, remote: known.remote } };
         expect(report.errors).toEqual([]);
         expect(state).toEqual({
             'nothing': unmoved,
@@ -266,6 +266,21 @@ describe('SyncReconciler over a Book both sides hold', () => {
             await device.runSync();
 
             expect(shown(device.books.get('X'))).toEqual([900, 'X', 'root', 'a', 'c']);
+        });
+    });
+
+    describe('a version within the other, with fewer parts than the two last matched with', () => {
+        const matched = markOf(version(500, 'a', 'b'));
+        const rows: Row[] = [
+            { situation: 'here', here: version(600, 'a'), cloud: version(900, 'a', 'b', 'c'), outcomes: outcomes('copied', 'copied here only', 'left') },
+            { situation: 'in the cloud', here: version(900, 'a', 'b', 'c'), cloud: version(600, 'a'), outcomes: outcomes('copied', 'copied here only', 'left') },
+            { situation: 'on neither side, the fuller one in the cloud', here: version(600, 'a', 'c'), cloud: version(900, 'a', 'c', 'd'), outcomes: outcomes('downloaded', 'downloaded', 'nothing') },
+            { situation: 'on neither side, the fuller one here', here: version(600, 'a', 'c', 'd'), cloud: version(900, 'a', 'c'), outcomes: outcomes('uploaded', 'nothing', 'uploaded') },
+            { situation: 'on both sides alike', here: version(600, 'a'), cloud: version(900, 'a'), outcomes: outcomes('downloaded', 'downloaded', 'uploaded') },
+        ];
+
+        it.each(cells(rows))('%s, %s: %s', async (_situation, direction, outcome, row) => {
+            await expectOutcome(outcome, row, { local: 500, remote: 300, matched }, direction);
         });
     });
 

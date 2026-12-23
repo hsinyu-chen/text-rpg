@@ -1,5 +1,5 @@
 import type { Book } from '../../models/types';
-import { contentOf, holdsAllOf, type BookMark } from './book-containment';
+import { contentOf, holdsAllOf, partsOf, type BookMark } from './book-containment';
 import { UNJUDGED_REMOTE, type BookBaseline } from './sync-baseline.store';
 import type { SyncDirection } from './sync.types';
 
@@ -57,6 +57,8 @@ export function judgeVersions({ local, remote, known, direction }: BookPair, her
         // The side whose content is the one last matched changed its name or folder only, however much of the other's it lacks or has.
         if (contentOf(here) === matched.content) return direction === 'push-only' ? 'none' : 'download';
         if (contentOf(cloud) === matched.content) return canUpload ? 'upload' : 'none';
+        // One within the other that has less than they last matched with had something taken away, by a rewind or with a KB file.
+        if (holdsCloud !== heldByCloud && partsOf(holdsCloud ? cloud : here) < matched.parts) return 'conflict';
     }
     if (!holdsCloud && !heldByCloud) return 'conflict';
     if (direction === 'push-only') return holdsCloud ? 'upload' : 'none';

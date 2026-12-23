@@ -284,9 +284,9 @@ describe('Restoring a snapshot and forcing a pull', () => {
     });
 
     it.each<[string, readonly string[], readonly string[]]>([
-        ['nothing not uploaded', [], ['first', 'kb']],
-        ['a turn not uploaded', ['b3'], ['first', 'v2', 'b3', 'kb']],
-    ])('after a restore on A, B with a later version and %s loses nothing when both sync', async (_what, turns, everywhere) => {
+        ['nothing not uploaded', [], []],
+        ['a turn not uploaded, which goes on in a copy,', ['b3'], ['first', 'v2', 'b3', 'kb']],
+    ])('after a restore on A, B with a later version and %s loses nothing when both sync', async (_what, turns, copy) => {
         await a.play('X', 'v2');
         for (const device of [a, b]) await device.runSync();
         world.tick();
@@ -299,7 +299,7 @@ describe('Restoring a snapshot and forcing a pull', () => {
             await device.runSync();
         }
 
-        expect([a.texts('X'), b.texts('X')]).toEqual([everywhere, everywhere]);
+        for (const device of [a, b]) expect([device.texts('X'), device.copies().flatMap(textsOf)]).toEqual([['first', 'kb'], copy]);
         expect(missing('first', 'v2', ...turns)).toEqual([]);
     });
 

@@ -393,6 +393,79 @@ const RELABELLED: readonly Settling[] = [
     },
 ];
 
+/** A's Book X goes back `count` messages. */
+async function rewinds({ a, world }: Pair, count = 1): Promise<void> {
+    await a.rewind('X', count);
+    world.tick();
+}
+
+const REWOUND: readonly Settling[] = [
+    ...(['a', 'b'] as const).flatMap(first => [false, true].map((open): Settling => ({
+        name: `on A, B plays on, ${open ? 'both with the Book open, ' : ''}${first.toUpperCase()} syncs first`, start: ['first', 'second'],
+        run: async p => {
+            if (open) for (const device of [p.a, p.b]) await device.open('X');
+            await rewinds(p);
+            await p.b.play('X', 'b3');
+            p.world.tick();
+            await syncs(p.world, undefined, p[first], p[first === 'a' ? 'b' : 'a']);
+            expect([p.a, p.b].flatMap(d => d.notices.map(n => `${d.name} ${n.outcome}`))).toEqual([first === 'a' ? 'B kept' : 'A kept']);
+        },
+        texts: ['first', 'second', 'b3'],
+        settles: first === 'a'
+            ? ['X (copy) | root | first second b3 kb', 'X | root | first kb']
+            : ['X (copy) | root | first kb', 'X | root | first second b3 kb'],
+    }))),
+    {
+        name: 'on A, nothing on B', start: ['first', 'second'],
+        run: async p => { await rewinds(p); await syncs(p.world, undefined, p.a, p.b); }, texts: ['first'], settles: ['X | root | first kb'],
+    },
+    {
+        name: 'on A, then on to the length it had, B plays on', start: ['first', 'second'],
+        run: async p => { await rewinds(p); await p.a.play('X', 'a2'); p.world.tick(); await turn(p, p.b, 'b3'); await syncs(p.world, undefined, p.a); },
+        texts: ['first', 'second', 'a2', 'b3'], settles: ['X (copy) | root | first a2 kb', 'X | root | first second b3 kb'],
+    },
+    {
+        name: 'the same on both, no copy', start: ['first', 'second'],
+        run: async p => { await rewinds(p); await p.b.rewind('X'); p.world.tick(); await syncs(p.world, undefined, p.a, p.b); }, texts: ['first'], settles: ['X | root | first kb'],
+    },
+    {
+        name: 'on A, B renames, no copy', start: ['first', 'second'],
+        run: async p => { await rewinds(p); await p.b.rename('X', 'new'); p.world.tick(); await syncs(p.world, undefined, p.b, p.a); }, texts: ['first'], settles: ['new | root | first kb'],
+    },
+    {
+        name: 'A empties the Book, B plays on', start: ['first', 'second'],
+        run: async p => { await rewinds(p, 2); await turn(p, p.b, 'b3'); await syncs(p.world, undefined, p.a); },
+        texts: ['first', 'second', 'b3'], settles: ['X (copy) | root | kb', 'X | root | first second b3 kb'],
+    },
+    {
+        name: 'A deletes the KB file, B plays on',
+        run: async p => { await p.a.change('X', book => { book.files = []; }); p.world.tick(); await turn(p, p.b, 'b2'); await syncs(p.world, undefined, p.a); },
+        texts: ['first', 'b2'], settles: ['X (copy) | root | first', 'X | root | first b2 kb'],
+    },
+    {
+        name: 'on A, which only pulls, B plays on', options: { a: PULL }, start: ['first', 'second'],
+        run: async p => { await rewinds(p); await turn(p, p.b, 'b3'); await syncs(p.world, undefined, p.a); },
+        texts: ['first', 'second', 'b3'], settles: ['X (copy) | root | first kb', 'X | root | first second b3 kb'],
+    },
+    {
+        name: 'on A, which only pushes, B plays on: left on both sides', options: { a: PUSH }, start: ['first', 'second'],
+        run: async p => {
+            await rewinds(p);
+            await turn(p, p.b, 'b3');
+            await syncs(p.world, undefined, p.a);
+            expect([p.a.notices, p.a.texts('X'), textsOf(p.cloud.book('X')!)]).toEqual([
+                [{ bookId: 'X', name: 'X', outcome: 'left' }], ['first', 'kb'], ['first', 'second', 'b3', 'kb'],
+            ]);
+        },
+        texts: ['first', 'second', 'b3'], settles: ['X (copy) | root | first kb', 'X | root | first second b3 kb'],
+    },
+    {
+        name: 'on A, B plays on, A has no baseline: the fuller version stays', start: ['first', 'second'],
+        run: async p => { await rewinds(p); await turn(p, p.b, 'b3'); p.a.kv.remove('sync_baseline_s3'); await p.a.runSync(); },
+        texts: ['first', 'second', 'b3'], settles: ['X | root | first second b3 kb'],
+    },
+];
+
 describe('Books on several devices', () => {
     beforeEach(() => {
         for (const method of ['log', 'warn', 'error'] as const) vi.spyOn(console, method).mockImplementation(() => undefined);
@@ -420,13 +493,16 @@ describe('Books on several devices', () => {
         });
     });
 
-    describe('a name and Collection changed while another device goes on', () => {
+    describe.each([
+        ['a name and Collection changed while another device goes on', RELABELLED],
+        ['a rewind', REWOUND],
+    ])('%s', (_what, sequences) => {
         beforeEach(() => {
             let random = 0;
             vi.spyOn(Math, 'random').mockImplementation(() => (random = (random + 0.37) % 1));
         });
 
-        it.each(RELABELLED.map(s => [s.name, s] as const))('%s', async (_name, sequence) => {
+        it.each(sequences.map(s => [s.name, s] as const))('%s', async (_name, sequence) => {
             const pair = await start(sequence, false);
 
             await sequence.run(pair);

@@ -621,7 +621,7 @@ export class SyncReconciler {
                     this.fail(report, { resource: 'book', id, op: 'download' }, 'Neither side changed', e);
                     return;
                 }
-                console.warn(`[Sync book ${id.slice(0, 8)}] each side has what the other lacks → conflict (${times})`);
+                console.warn(`[Sync book ${id.slice(0, 8)}] neither version may replace the other → conflict (${times})`);
                 round.conflicts.push({ id, name: local.name, local: pair.local, cloud: { book: cloud, listedAt: pair.remote } });
         }
     }

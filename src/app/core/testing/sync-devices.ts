@@ -464,6 +464,15 @@ export class SyncDevice {
         return this.change(id, book => { book.files[0].content += `|${text}`; });
     }
 
+    /** The last `count` messages taken away, as {@link play} adds one. */
+    rewind(id: string, count = 1): Promise<void> {
+        if (this.session.currentBookId() !== id) return this.change(id, book => { book.messages.splice(-count); });
+        return this.act(() => {
+            this.injector.get(GameStateService).messages.update(messages => messages.slice(0, -count));
+            return this.session.saveCurrentSessionToBook();
+        });
+    }
+
     rename(id: string, name: string): Promise<void> { return this.act(() => this.session.renameBook(id, name)); }
 
     /** Moves the Book to the Collection `collectionId`, made on this device when there is none. */
