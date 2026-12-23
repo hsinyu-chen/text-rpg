@@ -990,7 +990,7 @@ export const en: TranslationDict = {
                 off: 'Off',
                 offHint: 'No background sync.',
                 twoWay: 'Two-way',
-                twoWayHint: 'Upload local changes and download remote changes. When the messages or files of a Book changed both here and elsewhere, and each side has something the other lacks or one side had some deleted, both versions are kept.',
+                twoWayHint: 'Upload local changes and download remote changes. When the messages or files of a Book changed both here and elsewhere, and each side has something the other lacks or one side had some deleted, both versions are kept. A Book with changes here that was then deleted elsewhere is kept as a copy.',
                 pullOnly: 'Pull only',
                 pullOnlyHint: 'Only download from cloud. Local deletes do not propagate. When the messages or files of a Book changed both here and elsewhere, and each side has something the other lacks or one side had some deleted, or when a Book with changes here was then deleted elsewhere, this device\'s version is kept as a copy here.',
                 pushOnly: 'Push only',
