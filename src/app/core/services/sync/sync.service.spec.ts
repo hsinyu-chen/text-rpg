@@ -243,6 +243,17 @@ describe('SyncService and the current Book', () => {
             expect(sync.autoSyncConflicts()).toEqual([kept]);
         });
 
+        it('of an automatic sync that a manual one joins are only in its report', async () => {
+            settleAs(kept);
+
+            const automatic = sync.bootSync();
+            await expect(sync.syncAll()).resolves.toMatchObject({ conflicts: [kept] });
+            await automatic;
+
+            expect(reconciler.reconcileAll).toHaveBeenCalledOnce();
+            expect(sync.autoSyncConflicts()).toEqual([]);
+        });
+
         it('left by push-only syncs are told once by automatic ones and each time by a manual one', async () => {
             const other: SyncConflict = { ...left, bookId: 'b2' };
             settleAs(left);

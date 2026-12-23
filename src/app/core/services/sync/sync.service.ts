@@ -29,6 +29,8 @@ type OpenBookUpdate = 'reload' | 'offer';
 /** What the operation holding the exclusive slot says of itself: the source and direction of a sync, once it runs. */
 interface ExclusiveRun {
     sync: { readonly source: SyncBackendId; readonly direction: SyncDirection } | null;
+    /** Whether a {@link SyncService.syncAll} shares its report, whose caller then tells of the conflicts. */
+    joined: boolean;
 }
 
 /**
@@ -134,10 +136,12 @@ export class SyncService {
      * Reconciles collections, newer-wins, then books, against this device's baselines, in the given direction
      * ({@link SyncDirection}), and settles the conflicts; the report names every Book left in conflict.
      * Joins a running sync of the chosen source in the same direction and shares its report; queues behind anything else.
+     * The caller tells the user of the report's conflicts.
      */
     syncAll(direction: SyncDirection = 'two-way'): Promise<SyncReport> {
         const cur = this.inFlight;
         if (cur?.run.sync?.direction === direction && cur.run.sync.source === this.backends.activeBackendId()) {
+            cur.run.joined = true;
             return cur.promise as Promise<SyncReport>;
         }
         return this.runExclusive(run => this.runSync(direction, 'offer', run));
@@ -153,6 +157,7 @@ export class SyncService {
             const direction = this.scheduler.activeDirection();
             if (direction === null) return null;
             const report = await this.runSync(direction, openBook, run);
+            if (run.joined) return report;
             const untold = report.conflicts.filter(c => c.outcome !== 'left' || !this.toldLeft.has(c.bookId));
             for (const c of untold) if (c.outcome === 'left') this.toldLeft.add(c.bookId);
             if (untold.length > 0) this.autoSyncConflicts.set(untold);
@@ -164,7 +169,7 @@ export class SyncService {
         while (this.inFlight) {
             try { await this.inFlight.promise; } catch { /* prior op's caller handles */ }
         }
-        const run: ExclusiveRun = { sync: null };
+        const run: ExclusiveRun = { sync: null, joined: false };
         const promise = fn(run);
         const slot = { run, promise };
         this.inFlight = slot;
