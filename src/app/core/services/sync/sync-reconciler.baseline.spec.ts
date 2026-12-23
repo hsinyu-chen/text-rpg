@@ -165,6 +165,128 @@ describe('SyncReconciler over a Book both sides hold', () => {
         });
     });
 
+    describe('a name and Collection changed since the two last matched', () => {
+        type Labels = readonly [name: string, collectionId: string];
+        const was: Labels = ['X', 'root'];
+        const known: BookBaseline = { local: 500, remote: 300 };
+        /** The time of the sync. */
+        const NOW = 1_000_000;
+        const labelled = (time: number, [name, collectionId]: Labels, ...texts: string[]): Book => ({ ...version(time, ...texts), name, collectionId });
+        const shown = (book: Book | undefined) => book && [book.lastActiveAt, book.name, book.collectionId, ...textsOf(book)];
+
+        /** One sync of the Book, matched as `was` with the message a at 500 here and 300 in the cloud. */
+        async function meet(mine: Book, theirs: Book, direction: SyncDirection = 'two-way') {
+            device.collections.set('f', { id: 'f', name: 'F', createdAt: 1, updatedAt: 1 });
+            device.put(mine);
+            cloud.putBook(theirs);
+            device.setBaseline('X', { ...known, matched: markOf(labelled(500, was, 'a')) });
+            const report = await device.runSync(direction);
+            return { report, here: shown(device.books.get('X')), cloud: shown(cloud.book('X')), baseline: device.baseline('X') };
+        }
+
+        it.each<[SyncDirection, unknown[], unknown[], BookBaseline]>([
+            ['two-way', [NOW, 'new', 'f', 'a', 'c'], [NOW, 'new', 'f', 'a', 'c'], { local: NOW, remote: NOW }],
+            ['pull-only', [NOW, 'new', 'f', 'a', 'c'], [900, 'X', 'root', 'a', 'c'], { local: 900, remote: 900 }],
+            ['push-only', [600, 'new', 'f', 'a'], [900, 'X', 'root', 'a', 'c'], known],
+        ])('here only go on the cloud\'s content, now, %s', async (direction, here, there, baseline) => {
+            const met = await meet(labelled(600, ['new', 'f'], 'a'), labelled(900, was, 'a', 'c'), direction);
+
+            expect(met).toMatchObject({ here, cloud: there, baseline });
+            expect([met.report.conflicts, met.report.errors, device.everKept]).toEqual([[], [], []]);
+        });
+
+        it.each<[SyncDirection, unknown[], unknown[]]>([
+            ['two-way', [600, 'new', 'f', 'a', 'b'], [600, 'new', 'f', 'a', 'b']],
+            ['pull-only', [600, 'X', 'root', 'a', 'b'], [900, 'new', 'f', 'a']],
+            ['push-only', [600, 'new', 'f', 'a', 'b'], [600, 'new', 'f', 'a', 'b']],
+        ])('in the cloud only go on this device\'s content at its own time, %s', async (direction, here, there) => {
+            const met = await meet(labelled(600, was, 'a', 'b'), labelled(900, ['new', 'f'], 'a'), direction);
+
+            expect(met).toMatchObject({ here, cloud: there, baseline: direction === 'pull-only' ? known : { local: 600, remote: 600 } });
+            expect([met.report.conflicts, met.report.errors, device.everKept]).toEqual([[], [], []]);
+        });
+
+        it.each<[string, Book, Book, unknown[]]>([
+            ['a side with only another name takes a content that lacks a part of its own', labelled(600, ['new', 'root'], 'a'), labelled(900, was, 'c'), [NOW, 'new', 'root', 'c']],
+            ['of a side whose content lacks a part', labelled(600, was, 'b'), labelled(900, ['new', 'root'], 'a'), [600, 'new', 'root', 'b']],
+            ['changed on both sides stay with the content taken from the cloud', labelled(600, ['here', 'root'], 'a'), labelled(900, ['cloud', 'f'], 'a', 'c'), [900, 'cloud', 'f', 'a', 'c']],
+            ['changed on both sides stay with the content taken from here', labelled(600, ['here', 'root'], 'a', 'b'), labelled(900, ['cloud', 'root'], 'a'), [600, 'here', 'root', 'a', 'b']],
+            ['each on one side come together when no content changed', labelled(600, ['new', 'root'], 'a'), labelled(900, ['X', 'f'], 'a'), [NOW, 'new', 'f', 'a']],
+            ['also when both contents changed and one has all of the other', labelled(600, ['new', 'root'], 'a', 'b'), labelled(900, was, 'a', 'b', 'c'), [NOW, 'new', 'root', 'a', 'b', 'c']],
+        ])('%s', async (_what, mine, theirs, left) => {
+            const met = await meet(mine, theirs);
+
+            expect(met).toMatchObject({ here: left, cloud: left });
+        });
+
+        it.each<[string, Labels, Labels]>([
+            ['is not taken', was, ['new', 'gone']],
+            ['is not taken, nor is the one of the content', ['X', 'also gone'], ['new', 'gone']],
+        ])('a Collection that is not on this device %s', async (_what, mine, theirs) => {
+            device.put(labelled(600, mine, 'a', 'b'));
+            cloud.putBook(labelled(900, theirs, 'a'));
+            device.setBaseline('X', { ...known, matched: markOf(labelled(500, mine, 'a')) });
+
+            await device.runSync();
+
+            expect(shown(cloud.book('X'))).toEqual([600, 'new', 'root', 'a', 'b']);
+        });
+
+        it('go to the cloud a random while after its version when the clock here is behind', async () => {
+            vi.spyOn(Math, 'random').mockReturnValue(0.5);
+
+            const met = await meet(labelled(600, ['new', 'root'], 'a'), labelled(NOW + 100, was, 'a', 'c'));
+
+            expect(met).toMatchObject({ here: [NOW + 601, 'new', 'root', 'a', 'c'], cloud: [NOW + 601, 'new', 'root', 'a', 'c'] });
+        });
+
+        it('are left to the next sync when the Book changes here meanwhile', async () => {
+            cloud.beforeRead = async () => { device.put(labelled(700, was, 'a', 'b', 'next')); };
+
+            const met = await meet(labelled(600, was, 'a', 'b'), labelled(900, ['new', 'root'], 'a'));
+
+            expect(met).toMatchObject({ here: [700, 'X', 'root', 'a', 'b', 'next'], cloud: [900, 'new', 'root', 'a'], baseline: known });
+            expect(met.report.errors).toEqual([]);
+        });
+
+        it('leave both sides and are reported when they cannot be stored here', async () => {
+            cloud.beforeRead = async () => { vi.spyOn(device.books, 'set').mockImplementation(() => { throw new Error('full'); }); };
+
+            const met = await meet(labelled(600, was, 'a', 'b'), labelled(900, ['new', 'root'], 'a'));
+
+            expect(met).toMatchObject({ here: [600, 'X', 'root', 'a', 'b'], cloud: [900, 'new', 'root', 'a'], baseline: known });
+            expect(met.report.errors).toEqual([{ resource: 'book', id: 'X', op: 'upload', message: 'full' }]);
+        });
+
+        it('go with the content taken when the baseline does not tell them', async () => {
+            device.put(labelled(600, ['new', 'root'], 'a'));
+            cloud.putBook(labelled(900, was, 'a', 'c'));
+            device.setBaseline('X', known);
+
+            await device.runSync();
+
+            expect(shown(device.books.get('X'))).toEqual([900, 'X', 'root', 'a', 'c']);
+        });
+    });
+
+    it.each<[string, SyncDirection, BookBaseline | undefined]>([
+        ['no baseline', 'push-only', undefined],
+        ['no baseline', 'two-way', undefined],
+        ['the baseline of an older build, which has the time here for both', 'push-only', { local: 600, remote: 600 }],
+        ['the baseline of an older build, which has the time here for both', 'two-way', { local: 600, remote: 600 }],
+    ])('a push-only sync with %s finds the conflict also when only the name changes here after it, %s', async (_what, direction, known) => {
+        device.put(version(600, 'a', 'b'));
+        cloud.putBook(version(900, 'a', 'c'));
+        if (known) device.setBaseline('X', known);
+        for (let i = 0; i < 2; i++) await device.runSync('push-only');
+        expect(device.matchedAs('X')).toBeUndefined();
+
+        await device.rename('X', 'renamed');
+        const report = await device.runSync(direction);
+
+        expect(report.conflicts.map(c => c.outcome)).toEqual([direction === 'push-only' ? 'left' : 'kept']);
+    });
+
     describe('a cloud version that cannot be used', () => {
         const mine = version(900, 'a', 'b');
         const theirs = version(600, 'a', 'c');

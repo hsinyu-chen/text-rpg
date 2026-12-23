@@ -6,6 +6,7 @@ import { SyncTombstoneTracker } from './tombstone-tracker.service';
 import { BookBackupService } from './book-backup.service';
 import { SyncBaselineStore } from './sync-baseline.store';
 import { KVStore } from '../kv/kv-store';
+import { BookRepository } from '../storage/book.repository';
 import { InMemoryKVStore } from '../../testing/in-memory-kv-store';
 import { RemoteEntry, SyncBackend, SyncDirection, SyncResource, Tombstone } from './sync.types';
 
@@ -131,6 +132,7 @@ function setup(): {
         providers: [
             { provide: KVStore, useValue: kv },
             { provide: ResourceAdapterRegistry, useValue: adapters },
+            { provide: BookRepository, useValue: {} },
             { provide: BookBackupService, useValue: { keep: async () => undefined } },
         ],
     });

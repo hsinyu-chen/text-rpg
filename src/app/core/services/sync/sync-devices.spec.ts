@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Book } from '../../models/types';
 import { SyncWorld, textsOf, type DeviceOptions, type FakeBlobStore, type SyncDevice } from '../../testing/sync-devices';
 import type { SyncDirection } from './sync.types';
 
@@ -26,7 +27,7 @@ interface Sequence {
     check?(pair: Pair): void;
 }
 
-async function start({ options, start: texts = ['first'] }: Sequence, old: boolean): Promise<Pair> {
+async function start({ options, start: texts = ['first'] }: Pick<Sequence, 'options' | 'start'>, old: boolean): Promise<Pair> {
     const world = new SyncWorld();
     const [a, b] = (['a', 'b'] as const).map(name => world.device(name.toUpperCase(), old ? { ...options?.[name], old } : options?.[name]));
     await a.create('X', texts);
@@ -209,6 +210,189 @@ const SEQUENCES: readonly Sequence[] = [
     },
 ];
 
+/** A sequence about the name, Collection or length of X. */
+interface Settling extends Omit<Sequence, 'lostByOldBuilds' | 'check'> {
+    /** The Books each device and the cloud have once every device then synced both ways, as {@link listed} shows them. */
+    readonly settles: readonly string[];
+    readonly errors?: readonly string[];
+}
+
+/** A Book as `<name> | <Collection> | <texts>`. */
+const listed = (book: Book) => `${book.name} | ${book.collectionId} | ${textsOf(book).join(' ')}`;
+
+/**
+ * Has every device sync both ways until a whole round writes nothing to the cloud; resolves the Books of each device and of
+ * the cloud then. Rejects when they do not come to rest in 4 rounds.
+ */
+async function settle(world: SyncWorld): Promise<string[][]> {
+    for (let round = 0; round < 4; round++) {
+        const before = JSON.stringify([...world.cloud.files]);
+        await syncs(world, 'two-way', ...world.devices);
+        if (JSON.stringify([...world.cloud.files]) === before) {
+            return [...world.devices.map(d => [...d.books.values()]), world.cloud.books()].map(books => books.map(listed).sort());
+        }
+    }
+    throw new Error('The devices go on writing');
+}
+
+/** Each of `devices` syncs, its own way with `undefined`. */
+async function syncs(world: SyncWorld, direction: SyncDirection | undefined, ...devices: SyncDevice[]): Promise<void> {
+    for (const device of devices) {
+        await device.runSync(direction);
+        world.tick();
+    }
+}
+
+/** A renames X and moves it to the Collection f. */
+async function relabels({ a, world }: Pair): Promise<void> {
+    await a.rename('X', 'new');
+    await a.move('X', 'f');
+    world.tick();
+}
+
+const PULL: DeviceOptions = { direction: 'pull-only' };
+const PUSH: DeviceOptions = { direction: 'push-only' };
+const OFFLINE = async () => { throw new Error('offline'); };
+
+const RELABELLED: readonly Settling[] = [
+    {
+        name: 'A renames and moves, B plays on, B syncs first',
+        run: async p => { await relabels(p); await turn(p, p.b, 'b2'); await p.a.runSync(); }, texts: ['first', 'b2'], settles: ['new | f | first b2 kb'],
+    },
+    {
+        name: 'A renames and moves, B plays on, A syncs first',
+        run: async p => { await relabels(p); await p.b.play('X', 'b2'); await syncs(p.world, undefined, p.a, p.b); }, texts: ['first', 'b2'], settles: ['new | f | first b2 kb'],
+    },
+    ...(['a', 'b'] as const).map((first): Settling => ({
+        name: `A renames and moves, B regenerates the answer and edits a file, ${first.toUpperCase()} syncs first`,
+        run: async p => {
+            await relabels(p);
+            await p.b.regenerate('X', 'again');
+            await p.b.editFile('X', 'fact');
+            await syncs(p.world, undefined, p[first], p[first === 'a' ? 'b' : 'a']);
+        },
+        texts: ['again', 'fact'], settles: ['new | f | again kb fact'],
+    })),
+    {
+        name: 'A renames, B moves',
+        run: async p => { await p.a.rename('X', 'new'); p.world.tick(); await p.b.move('X', 'f'); await syncs(p.world, undefined, p.a, p.b); }, texts: ['first'], settles: ['new | f | first kb'],
+    },
+    {
+        name: 'A renames, B renames and plays on, the name with the content stays',
+        run: async p => {
+            await p.b.rename('X', 'of B');
+            await p.b.play('X', 'b2');
+            p.world.tick();
+            await p.a.rename('X', 'of A');
+            await syncs(p.world, undefined, p.b, p.a);
+        },
+        texts: ['first', 'b2'], settles: ['of B | root | first b2 kb'],
+    },
+    {
+        name: 'both rename, the later name stays',
+        run: async p => { await p.b.rename('X', 'of B'); p.world.tick(); await p.a.rename('X', 'of A'); await syncs(p.world, undefined, p.b, p.a); }, texts: ['first'], settles: ['of A | root | first kb'],
+    },
+    ...([[0, 'the clocks alike'], [500, 'A\'s and C\'s clocks behind B\'s']] as const).map(([skew, clocks]): Settling => ({
+        name: `A renames, C moves, both take B's turn at once, the later upload stays, ${clocks}`, options: { b: { skew } },
+        run: async p => {
+            const c = p.world.device('C');
+            await c.runSync();
+            await p.a.rename('X', 'new');
+            await c.move('X', 'f');
+            p.world.tick();
+            await turn(p, p.b, 'b2');
+            p.cloud.beforeWrite = async () => {
+                p.cloud.beforeWrite = null;
+                p.world.tick(1);
+                await c.runSync();
+                p.world.tick(1);
+            };
+            await p.a.runSync();
+        },
+        texts: ['first', 'b2'], settles: ['new | root | first b2 kb'],
+    })),
+    {
+        name: 'the upload of A\'s merged version fails, B plays on',
+        run: async p => {
+            await relabels(p);
+            await turn(p, p.b, 'b2');
+            p.cloud.beforeWrite = OFFLINE;
+            await syncs(p.world, undefined, p.a);
+            p.cloud.beforeWrite = null;
+            await turn(p, p.b, 'b3');
+        },
+        texts: ['first', 'b2', 'b3'], settles: ['new | f | first b2 b3 kb'], errors: ['upload X: offline'],
+    },
+    {
+        name: 'the upload of the name A took from B fails, B renames again',
+        run: async p => {
+            await p.a.play('X', 'a2');
+            p.world.tick();
+            await p.b.rename('X', 'new');
+            await p.b.move('X', 'f');
+            p.world.tick();
+            await syncs(p.world, undefined, p.b);
+            p.cloud.beforeWrite = OFFLINE;
+            await syncs(p.world, undefined, p.a);
+            p.cloud.beforeWrite = null;
+            await p.b.rename('X', 'newer');
+            await p.b.move('X', 'g');
+            p.world.tick();
+            await syncs(p.world, undefined, p.b, p.a);
+        },
+        texts: ['first', 'a2'], settles: ['newer | g | first a2 kb'], errors: ['upload X: offline'],
+    },
+    {
+        name: 'a pull-only A renames, B plays on twice', options: { a: PULL },
+        run: async p => { await relabels(p); for (const text of ['b2', 'b3']) { await turn(p, p.b, text); await syncs(p.world, undefined, p.a); } }, texts: ['first', 'b2', 'b3'], settles: ['new | f | first b2 b3 kb'],
+    },
+    {
+        name: 'a push-only A plays on, B renames', options: { a: PUSH },
+        run: async p => { await p.b.rename('X', 'new'); await syncs(p.world, undefined, p.b); await turn(p, p.a, 'a2'); await p.b.runSync(); }, texts: ['first', 'a2'], settles: ['new | root | first a2 kb'],
+    },
+    {
+        name: 'a push-only A renames, B plays on', options: { a: PUSH },
+        run: async p => { await relabels(p); await turn(p, p.b, 'b2'); await syncs(p.world, undefined, p.a); }, texts: ['first', 'b2'], settles: ['new | f | first b2 kb'],
+    },
+    {
+        name: 'B, with the Book open, takes A\'s name and plays on',
+        run: async p => {
+            await p.b.open('X');
+            await relabels(p);
+            await syncs(p.world, undefined, p.a);
+            for (const text of ['b2', 'b3']) await turn(p, p.b, text);
+        },
+        texts: ['first', 'b2', 'b3'], settles: ['new | f | first b2 b3 kb'],
+    },
+    {
+        name: 'another tab of B has the Book open while B takes A\'s name, and plays on',
+        run: async p => {
+            const tab = p.world.tab(p.b);
+            await tab.open('X');
+            await relabels(p);
+            await syncs(p.world, undefined, p.a);
+            for (const text of ['b2', 'b3']) { await tab.play('X', text); await syncs(p.world, undefined, p.b); }
+        },
+        texts: ['first', 'b2', 'b3'], settles: ['new | f | first b2 b3 kb'],
+    },
+    {
+        name: 'A, with the Book open, takes B\'s turn under its own name and plays on',
+        run: async p => {
+            await p.a.open('X');
+            await relabels(p);
+            await turn(p, p.b, 'b2');
+            await syncs(p.world, undefined, p.a);
+            await p.a.open('X');
+            await turn(p, p.a, 'a3');
+        },
+        texts: ['first', 'b2', 'a3'], settles: ['new | f | first b2 a3 kb'],
+    },
+    {
+        name: 'A renames, B plays on, A has no baseline: the content decides',
+        run: async p => { await relabels(p); await turn(p, p.b, 'b2'); p.a.kv.remove('sync_baseline_s3'); await p.a.runSync(); }, texts: ['first', 'b2'], settles: ['X | root | first b2 kb'],
+    },
+];
+
 describe('Books on several devices', () => {
     beforeEach(() => {
         for (const method of ['log', 'warn', 'error'] as const) vi.spyOn(console, method).mockImplementation(() => undefined);
@@ -233,6 +417,25 @@ describe('Books on several devices', () => {
             await sequence.run(pair);
 
             expect(pair.world.lost(sequence.texts)).toEqual(sequence.lostByOldBuilds);
+        });
+    });
+
+    describe('a name and Collection changed while another device goes on', () => {
+        beforeEach(() => {
+            let random = 0;
+            vi.spyOn(Math, 'random').mockImplementation(() => (random = (random + 0.37) % 1));
+        });
+
+        it.each(RELABELLED.map(s => [s.name, s] as const))('%s', async (_name, sequence) => {
+            const pair = await start(sequence, false);
+
+            await sequence.run(pair);
+            expect(pair.world.lost(sequence.texts)).toEqual([]);
+
+            const { world } = pair;
+            expect(await settle(world)).toEqual([...world.devices, world.cloud].map(() => sequence.settles));
+            expect(world.lost(sequence.texts)).toEqual([]);
+            expect(world.devices.flatMap(d => d.errors)).toEqual(sequence.errors ?? []);
         });
     });
 

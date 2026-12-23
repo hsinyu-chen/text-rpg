@@ -1,5 +1,5 @@
 import type { Book } from '../../models/types';
-import { holdsAllOf } from './book-containment';
+import { contentOf, holdsAllOf, type BookMark } from './book-containment';
 import { UNJUDGED_REMOTE, type BookBaseline } from './sync-baseline.store';
 import type { SyncDirection } from './sync.types';
 
@@ -52,11 +52,34 @@ export function judgeVersions({ local, remote, known, direction }: BookPair, her
     if (!known && direction === 'push-only') return holdsCloud ? 'upload' : 'keepCloudThenUpload';
 
     const heldByCloud = holdsAllOf(cloud, here);
+    const matched = known?.matched;
+    if (matched && !(holdsCloud && heldByCloud)) {
+        // The side whose content is the one last matched changed its name or folder only, however much of the other's it lacks or has.
+        if (contentOf(here) === matched.content) return direction === 'push-only' ? 'none' : 'download';
+        if (contentOf(cloud) === matched.content) return canUpload ? 'upload' : 'none';
+    }
     if (!holdsCloud && !heldByCloud) return 'conflict';
     if (direction === 'push-only') return holdsCloud ? 'upload' : 'none';
     if (direction === 'pull-only') return heldByCloud ? 'download' : 'none';
     if (holdsCloud && heldByCloud) return local > remote ? 'upload' : 'download';
     return holdsCloud ? 'upload' : 'download';
+}
+
+/** What a player changes of a Book in the list, apart from its content. */
+export type BookLabels = Pick<Book, 'name' | 'collectionId'>;
+
+/** The labels of `kept`, the version whose content stays, with each one only `other` changed since the two sides `matched`. */
+export function mergeLabels(matched: BookMark | undefined, kept: BookLabels, other: BookLabels): BookLabels {
+    const pick = (label: keyof BookLabels) => (matched && kept[label] === matched[label] ? other : kept)[label];
+    return { name: pick('name'), collectionId: pick('collectionId') };
+}
+
+/** A time for a version made now that must be later than both it is made from. */
+export function timeAfter(local: number, remote: number): number {
+    const now = Date.now();
+    const latest = Math.max(local, remote);
+    // Two devices with slow clocks that merge the same version must not give two different ones the same time.
+    return now > latest ? now : latest + 1 + Math.floor(Math.random() * 1000);
 }
 
 /**

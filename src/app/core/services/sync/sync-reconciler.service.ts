@@ -4,12 +4,13 @@ import {
     SyncBackend, SyncResource, SnapshotLocalPayload, SyncDirection, SyncError,
     SyncReport, ForcePushReport, ForcePullReport, RemoteEntry
 } from './sync.types';
+import { BookRepository } from '../storage/book.repository';
 import { errMsg } from './error.util';
 import { PendingDeletion, SyncTombstoneTracker } from './tombstone-tracker.service';
 import { ResourceAdapter, ResourceAdapterRegistry, SyncEntity, UnusableBodyError } from './resource-adapter';
 import { BookBackupService } from './book-backup.service';
 import { hasDamagedPart, holdsAllOf } from './book-containment';
-import { BookPair, deletionTime, judgeTimes, judgeVersions } from './book-direction';
+import { BookPair, deletionTime, judgeTimes, judgeVersions, mergeLabels, timeAfter, type BookLabels } from './book-direction';
 import { cleanBookForSync } from './clean.util';
 import { UNJUDGED_REMOTE, UNSEEN_REMOTE, baselineOf, type SyncBaseline } from './sync-baseline.store';
 
@@ -93,6 +94,7 @@ export class SyncReconciler {
     private tombstones = inject(SyncTombstoneTracker);
     private adapters = inject(ResourceAdapterRegistry);
     private backups = inject(BookBackupService);
+    private books = inject(BookRepository);
 
     /**
      * Per-process cap on self-heal re-uploads. If a backend mutates the
@@ -219,7 +221,7 @@ export class SyncReconciler {
             for (const { id, lastActiveAt } of remoteList) {
                 try {
                     const json = await backend.read(resource, id);
-                    const written = await this.storeOver(resource, id, json, await this.storedTime(resource, id));
+                    const written = await this.storeOver(resource, adapter.parseRemote(id, json), await this.storedTime(resource, id));
                     if (!written) throw new Error('Changed on this device during the pull');
                     report.downloaded++;
                     if (resource === 'book') {
@@ -602,15 +604,15 @@ export class SyncReconciler {
                     return;
                 }
                 log('newer here, the cloud version kept on this device → upload');
-                await this.uploadEntity(round, 'book', local, report);
+                await this.uploadMerged(round, local, cloud, report);
                 return;
             case 'upload':
-                log('the cloud has nothing this device lacks → upload');
-                await this.uploadEntity(round, 'book', local, report);
+                log('this device has the content to go on with → upload');
+                await this.uploadMerged(round, local, cloud, report);
                 return;
             case 'download':
                 log('the cloud version is the one to have → download');
-                await this.applyDownload(round, 'book', remote, json, pair.local, report);
+                await this.downloadMerged(round, local, remote, json, report);
                 return;
             case 'conflict':
                 try {
@@ -622,6 +624,87 @@ export class SyncReconciler {
                 console.warn(`[Sync book ${id.slice(0, 8)}] each side has what the other lacks → conflict (${times})`);
                 round.conflicts.push({ id, name: local.name, local: pair.local, cloud: { book: cloud, listedAt: pair.remote } });
         }
+    }
+
+    /**
+     * The labels `kept`, the version whose content stays, takes from `other`; `null` when they are its own. A folder not on this
+     * device is not taken: the Book stays in that of `kept` or, when that is not here either, goes to the root one.
+     */
+    private async mergedLabels(round: Round, kept: Book, other: Book): Promise<BookLabels | null> {
+        const { name, collectionId } = mergeLabels(round.baseline.get(kept.id)?.matched, kept, other);
+        const folder = collectionId === kept.collectionId
+            ? collectionId
+            : await this.folderHere(collectionId) ?? await this.folderHere(kept.collectionId) ?? ROOT_COLLECTION_ID;
+        return name === kept.name && folder === kept.collectionId ? null : { name, collectionId: folder };
+    }
+
+    /** `collectionId` when this device has that folder. */
+    private async folderHere(collectionId: string): Promise<string | null> {
+        return collectionId === ROOT_COLLECTION_ID || await this.adapters.get('collection').get(collectionId) ? collectionId : null;
+    }
+
+    /**
+     * Uploads this device's version with the labels only the cloud's changed. They are written here first, the time left
+     * alone: the cloud has not had this version, and a session based on it, in another tab too, goes on in the same Book.
+     */
+    private async uploadMerged(round: Round, local: Book, cloud: Book, report: SyncReport): Promise<void> {
+        const { id } = local;
+        try {
+            const labels = await this.mergedLabels(round, cleanBookForSync(local), cloud);
+            if (labels) {
+                const timeOf = this.adapters.get('book').timestampOf;
+                const { written } = await this.books.update(id, stored => (stored && timeOf(stored) === timeOf(local) ? { ...stored, ...labels } : null));
+                if (!written) {
+                    console.log(`[Sync book ${id.slice(0, 8)}] changed here since the listing → not uploaded, judged again next sync`);
+                    return;
+                }
+                this.recordLabels(round, id, cloud, labels);
+                local = written;
+            }
+        } catch (e) {
+            this.fail(report, { resource: 'book', id, op: 'upload' }, 'Failed to store the merged name and folder, not uploaded', e);
+            return;
+        }
+        await this.uploadEntity(round, 'book', local, report);
+    }
+
+    /** Has the labels taken from `cloud` count as matched: if the upload fails, they are not changes made here. */
+    private recordLabels(round: Round, id: string, cloud: Book, taken: BookLabels): void {
+        const known = round.baseline.get(id);
+        if (!known?.matched) return;
+        const collectionId = taken.collectionId === cloud.collectionId ? cloud.collectionId : known.matched.collectionId;
+        round.baseline.set(id, { ...known, matched: { ...known.matched, name: cloud.name, collectionId } });
+    }
+
+    /**
+     * Stores the cloud's body `json` of `remote` with the labels only this device changed, as a new version which is uploaded at
+     * once where the direction allows it; one that is not differs from the baseline, so that a later sync uploads it.
+     */
+    private async downloadMerged(round: Round, local: Book, remote: RemoteEntry, json: string, report: SyncReport): Promise<void> {
+        const { id, lastActiveAt: listedAt } = remote;
+        const adapter = this.adapters.get('book');
+        const expected = adapter.timestampOf(local);
+        let stored: SyncEntity | null;
+        try {
+            const cloud = adapter.parseRemote(id, json) as Book;
+            const labels = await this.mergedLabels(round, cloud, cleanBookForSync(local));
+            if (!labels) {
+                await this.applyDownload(round, 'book', remote, json, expected, report);
+                return;
+            }
+            stored = await this.storeOver('book', { ...cloud, ...labels, lastActiveAt: timeAfter(expected, Math.max(cloud.lastActiveAt, listedAt)) }, expected);
+            if (!stored) {
+                console.log(`[Sync book ${id.slice(0, 8)}] changed here since the listing → not downloaded, judged again next sync`);
+                return;
+            }
+            report.downloaded++;
+            round.downloadedBookIds.add(id);
+            round.baseline.set(id, baselineOf(cloud, listedAt));
+        } catch (e) {
+            this.fail(report, { resource: 'book', id, op: 'download' }, 'Failed to store the download', e);
+            return;
+        }
+        if (round.direction !== 'pull-only') await this.uploadEntity(round, 'book', stored, report);
     }
 
     /** Records `local` as matching the version listed at `remote`. What the Book was at its time, once recorded, stands: a save can change a Book and leave its time alone. */
@@ -644,15 +727,13 @@ export class SyncReconciler {
     }
 
     /**
-     * Stores the cloud's body `json` of `id` only while the entity here is still at `expected` (`null`: none), once the
-     * Book it replaces is kept when the cloud's version lacks a part of it. Resolves what it stored, or `null` when the
-     * entity here changed; rejects, storing nothing, for an unusable body or a Book not kept.
+     * Stores `incoming`, a version from the cloud, only while the entity here is still at `expected` (`null`: none), once the
+     * Book it replaces is kept when `incoming` lacks a part of it. Resolves what it stored, or `null` when the entity here
+     * changed; rejects, storing nothing, for a Book not kept.
      */
-    private async storeOver(resource: SyncResource, id: string, json: string, expected: number | null): Promise<SyncEntity | null> {
-        const adapter = this.adapters.get(resource);
-        const incoming = adapter.parseRemote(id, json);
-        if (resource === 'book' && expected !== null) await this.keepStored(id, expected, incoming as Book);
-        return adapter.applyRemoteOver(incoming, expected);
+    private async storeOver(resource: SyncResource, incoming: SyncEntity, expected: number | null): Promise<SyncEntity | null> {
+        if (resource === 'book' && expected !== null) await this.keepStored(incoming.id, expected, incoming as Book);
+        return this.adapters.get(resource).applyRemoteOver(incoming, expected);
     }
 
     /** Deletes `id` here only while it is still at `expected`, a Book once it is kept; resolves whether it did, and rejects for a Book not kept. */
@@ -725,7 +806,7 @@ export class SyncReconciler {
         const { id, lastActiveAt: listedAt } = remote;
         try {
             const adapter = this.adapters.get(resource);
-            const written = await this.storeOver(resource, id, json, expectedLocal);
+            const written = await this.storeOver(resource, adapter.parseRemote(id, json), expectedLocal);
             if (!written) {
                 console.log(`[Sync ${resource} ${id.slice(0, 8)}] changed here since the listing → not downloaded, judged again next sync`);
                 return;

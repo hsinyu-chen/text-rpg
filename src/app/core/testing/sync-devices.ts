@@ -300,6 +300,11 @@ export class SyncWorld {
         return device;
     }
 
+    /** Another tab of `device`, over the same stores. */
+    tab(device: SyncDevice): SyncDevice {
+        return new SyncDevice(this, `${device.name}, another tab`, { skew: device.skew }, device);
+    }
+
     /** Runs `work` on the clock of a device `skew` ahead; a device acting inside another's sync gives the clock back. */
     async at<T>(skew: number, work: () => T | Promise<T>): Promise<T> {
         const before = this.skew;
@@ -327,12 +332,12 @@ export class SyncWorld {
 
 /** One device: its own local stores under the real session, sync service, reconciler, conflict resolver, baselines, kept versions and snapshots. */
 export class SyncDevice {
-    readonly books = new Map<string, Book>();
-    readonly collections = new Map<string, Collection>();
-    readonly kept = new Map<string, BookBackup>();
+    readonly books: Map<string, Book>;
+    readonly collections: Map<string, Collection>;
+    readonly kept: Map<string, BookBackup>;
     /** Every version kept so far, those dropped as beyond the limits too. */
-    readonly everKept: BookBackup[] = [];
-    readonly kv = new DeviceKVStore();
+    readonly everKept: BookBackup[];
+    readonly kv: DeviceKVStore;
     readonly notices: SyncConflict[] = [];
     readonly errors: string[] = [];
     /** What a turn in the session does not tell: a dialog is open. */
@@ -341,10 +346,16 @@ export class SyncDevice {
     agentRuns = false;
     direction: SyncDirection;
     cloud: FakeBlobStore;
-    private readonly skew: number;
+    readonly skew: number;
     private injector!: EnvironmentInjector;
 
-    constructor(private readonly world: SyncWorld, readonly name: string, options: DeviceOptions) {
+    /** With `sharing`, over the stores of that device. */
+    constructor(private readonly world: SyncWorld, readonly name: string, options: DeviceOptions, sharing?: SyncDevice) {
+        this.books = sharing?.books ?? new Map<string, Book>();
+        this.collections = sharing?.collections ?? new Map<string, Collection>();
+        this.kept = sharing?.kept ?? new Map<string, BookBackup>();
+        this.everKept = sharing?.everKept ?? [];
+        this.kv = sharing?.kv ?? new DeviceKVStore();
         this.direction = options.direction ?? 'two-way';
         this.skew = options.skew ?? 0;
         this.cloud = world.cloud;
@@ -451,6 +462,14 @@ export class SyncDevice {
 
     editFile(id: string, text: string): Promise<void> {
         return this.change(id, book => { book.files[0].content += `|${text}`; });
+    }
+
+    rename(id: string, name: string): Promise<void> { return this.act(() => this.session.renameBook(id, name)); }
+
+    /** Moves the Book to the Collection `collectionId`, made on this device when there is none. */
+    async move(id: string, collectionId: string): Promise<void> {
+        if (!this.collections.has(collectionId)) await this.nameCollection(collectionId, collectionId);
+        await this.act(() => this.session.moveBook(id, collectionId));
     }
 
     summarize(id: string, text: string): Promise<void> {
