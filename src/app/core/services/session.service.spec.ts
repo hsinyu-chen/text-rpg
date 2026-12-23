@@ -121,6 +121,7 @@ describe('SessionService', () => {
     const files = { save: vi.fn(), clear: vi.fn() };
     const sessionFile = {
         loadFilesIntoState: vi.fn<(fromFolder: boolean) => Promise<void>>(),
+        refreshKbState: vi.fn<(source: string) => Promise<void>>(),
         writeSingleFile: vi.fn(),
         deleteSingleFile: vi.fn(),
     };
@@ -654,6 +655,50 @@ describe('SessionService', () => {
 
             await expect(service.idle()).resolves.toBeUndefined();
             await expect(save).rejects.toThrow('idb down');
+        });
+    });
+
+    describe('refreshKnowledgeBase', () => {
+        it('settles the KB state, then saves the Book without stamping it, once earlier work is done, leaving the status alone', async () => {
+            await openBook(book());
+            stored.set('next', book({ id: 'next', lastActiveAt: 3 }));
+            const target = deferred<Book | undefined>();
+            books.get.mockReturnValueOnce(target.promise);
+            sessionFile.refreshKbState.mockImplementationOnce(async () => { expect(writer.write).not.toHaveBeenCalled(); });
+
+            const load = service.loadBook('next', false);
+            const refresh = service.refreshKnowledgeBase();
+            await flush();
+            expect(sessionFile.refreshKbState).not.toHaveBeenCalled();
+
+            target.resolve(stored.get('next'));
+            await load;
+            state.status.set('generating');
+            await refresh;
+
+            expect(sessionFile.refreshKbState).toHaveBeenCalledOnce();
+            expect(sessionFile.loadFilesIntoState).not.toHaveBeenCalled();
+            expect(writer.write).toHaveBeenCalledExactlyOnceWith('next', 3, { bumpTimestamp: false, onStale: 'copyIfOwn' });
+            expect(state.status()).toBe('generating');
+        });
+
+        it('does nothing without a current Book', async () => {
+            await service.refreshKnowledgeBase();
+
+            expect(sessionFile.refreshKbState).not.toHaveBeenCalled();
+            expect(writer.write).not.toHaveBeenCalled();
+        });
+
+        it('resolves with the error status, saving nothing, when settling the KB state fails', async () => {
+            await openBook(book());
+            sessionFile.refreshKbState.mockRejectedValueOnce(new Error('offline'));
+            const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+            await expect(service.refreshKnowledgeBase()).resolves.toBeUndefined();
+
+            expect(state.status()).toBe('error');
+            expect(logged).toHaveBeenCalledOnce();
+            expect(writer.write).not.toHaveBeenCalled();
         });
     });
 

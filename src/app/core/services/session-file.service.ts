@@ -124,27 +124,30 @@ export class SessionFileService {
         }
 
         this.state.fileTokenCounts.set(tokenMap);
+        await this.refreshKbState('load');
+    }
 
-        const storedHash = this.state.kbCacheHash();
-        const currentHash = this.state.currentKbHash();
-
-        let totalTokenCount = 0;
-        if (storedHash === currentHash && this.state.estimatedKbTokens() > 0) {
-            totalTokenCount = this.state.estimatedKbTokens();
-            console.log('[SessionFileService] Reusing cached total KB tokens (Est):', totalTokenCount);
+    /**
+     * Brings the KB total token estimate, the stored KB hash and the remote
+     * cache in line with the loaded files, the active model and the system
+     * prompt. Reads and writes no file; propagates errors.
+     */
+    async refreshKbState(source: string): Promise<void> {
+        if (this.state.kbCacheHash() === this.state.currentKbHash() && this.state.estimatedKbTokens() > 0) {
+            console.log('[SessionFileService] Reusing cached total KB tokens (Est):', this.state.estimatedKbTokens());
         } else {
-            totalTokenCount = await this.recountKbTokens(contentMap, modelId);
+            const totalTokenCount = await this.recountKbTokens(this.state.loadedFiles(), this.providerRegistry.getActiveModelId());
             console.log('[SessionFileService] Counted new total KB tokens (Est):', totalTokenCount);
+            this.state.estimatedKbTokens.set(totalTokenCount);
         }
-
-        this.state.estimatedKbTokens.set(totalTokenCount);
 
         // Runs on any hash change — including KB→empty — so the orphan
         // remote cache doesn't keep billing for content the user just removed.
         // When the hash is unchanged there's no reason to force re-injection.
-        if (this.state.kbCacheHash() !== currentHash) {
-            await this.invalidateKbCache(currentHash, 'load');
-        }
+        // Both hashes are read after the count: meanwhile the model or the system
+        // prompt may have changed and a turn made a cache under the new hash.
+        const currentHash = this.state.currentKbHash();
+        if (this.state.kbCacheHash() !== currentHash) await this.invalidateKbCache(currentHash, source);
     }
 
     /**

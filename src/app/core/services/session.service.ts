@@ -1105,8 +1105,8 @@ export class SessionService {
     /**
      * Loads the Book's files from `from` and initializes the Knowledge Base, then
      * persists into the active Book, when there is one, so cloud sync sees
-     * the load. Callers that re-read files without a real content change (e.g. language
-     * toggle) pass bumpTimestamp=false so sync isn't woken up for nothing.
+     * the load. Callers that re-read files without a real content change (the startup)
+     * pass bumpTimestamp=false so sync isn't woken up for nothing.
      * `'pickFolder'` opens the folder picker at once; reading the files and saving
      * run once every earlier switch and save has settled.
      *
@@ -1118,7 +1118,7 @@ export class SessionService {
      *
      * The try/catch blocks are load-bearing: they preserve the
      * swallow-and-set-error-status contract callers depend on (app.component
-     * and config.service don't try/catch this call), AND
+     * doesn't try/catch this call), AND
      * they gate the Book persistence on a successful load so a half-loaded
      * state never ships to cloud sync.
      */
@@ -1145,6 +1145,25 @@ export class SessionService {
                 return 'sessionChanged';
             }
             return this.reloadFiles(from !== 'stored', bumpTimestamp);
+        });
+    }
+
+    /**
+     * Brings the KB's total token estimate, hash and server cache in line with the loaded files and the active model,
+     * and saves the current Book without stamping it, once every earlier switch and save has settled; nothing without a
+     * current Book. It works on the files in memory: every tab shares `file_store`, which may hold the files of a Book
+     * open in another one. A failure is logged and sets the error status, which is left alone otherwise.
+     */
+    refreshKnowledgeBase(): Promise<void> {
+        return this.serial(async () => {
+            if (this.currentBookId() === null) return;
+            try {
+                await this.sessionFile.refreshKbState('settings');
+                await this.saveSession(false);
+            } catch (e) {
+                console.error(e);
+                this.state.status.set('error');
+            }
         });
     }
 

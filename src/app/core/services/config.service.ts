@@ -100,15 +100,18 @@ export class ConfigService {
      * Persists a partial config update. AppConfigStore.patch is the source of
      * truth (localStorage + signals in lock-step); other services read live
      * from there, so no IDB mirror is required.
+     *
+     * The settings dialog always passes the story language, changed or not, and
+     * may just have switched the active LLM profile: the KB hash covers the
+     * model, and "save the act" uses the server cache unchecked, so a cache of
+     * the previous model has to go here. The prompts load again even in the same
+     * language, which retries a load that failed.
      */
     async saveConfig(genConfig: Partial<AppConfigShape>) {
         this.appConfig.patch(genConfig);
 
-        // If language changed, re-process system files for the UI.
-        // bumpTimestamp=false: language is a UI concern, not a KB content
-        // change, so sync should not treat it as a reason to re-upload the book.
         if (genConfig.outputLanguage !== undefined) {
-            await this.session.loadFiles('stored', false);
+            await this.session.refreshKnowledgeBase();
             await this.injection.loadDynamicInjectionSettings();
         }
     }

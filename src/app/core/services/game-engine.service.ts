@@ -611,7 +611,7 @@ export class GameEngineService {
      * Defaults to bumpTimestamp=true: callers reaching the engine layer are
      * user-driven actions (button click, post-LLM-update reload, folder pick),
      * which represent real KB-content change. Programmatic re-reads that are
-     * NOT a real change (startup hydration, language toggle) call
+     * NOT a real change (startup hydration) call
      * session.loadFiles directly with bumpTimestamp=false instead.
      */
     loadFiles(from: FileSource = 'pickFolder', bumpTimestamp = true): Promise<FileLoadOutcome> {

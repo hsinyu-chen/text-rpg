@@ -273,6 +273,8 @@ export interface DeviceOptions {
     /** A build that only compares times. */
     readonly old?: boolean;
     readonly direction?: SyncDirection;
+    /** More services of its app, or others in place of the ones here; called at each start. */
+    readonly providers?: () => Provider[];
 }
 
 /** Every device, cloud and clock of one test; `Date.now()` is the clock of the device acting. */
@@ -351,6 +353,7 @@ export class SyncDevice {
     direction: SyncDirection;
     cloud: FakeBlobStore;
     readonly skew: number;
+    private readonly providers: () => Provider[];
     private injector!: EnvironmentInjector;
 
     /** With `sharing`, over the stores of that device. */
@@ -362,6 +365,7 @@ export class SyncDevice {
         this.kv = sharing?.kv ?? new DeviceKVStore();
         this.direction = options.direction ?? 'two-way';
         this.skew = options.skew ?? 0;
+        this.providers = options.providers ?? (() => []);
         this.cloud = world.cloud;
         this.start(options.old ?? false);
     }
@@ -394,6 +398,7 @@ export class SyncDevice {
             { provide: MatSnackBar, useValue: { open: vi.fn() } },
             { provide: I18nService, useValue: { translate: (key: string, p?: Record<string, string>) => (key === 'ui.CONFLICT_COPY_NAME' ? `${p?.['name']} (copy)` : key) } },
             ...[CostService, FileSystemService, AppConfigStore, SessionFileService].map(token => ({ provide: token, useValue: {} })),
+            ...this.providers(),
         ], TestBed.inject(EnvironmentInjector));
     }
 
