@@ -143,15 +143,20 @@ export class SyncBaselineStore {
         return new StoredBaseline(this.kv, key, location);
     }
 
-    /** Moves the baselines a build without sync locations left at `from` to `to`, unless that location has its own. */
+    /**
+     * Moves the baselines a build without sync locations left at `from` to `to`. When that location has its own they go:
+     * they may be of any location, and at another one they would have an older version replace this device's.
+     */
     private takeOver(from: string, to: string): void {
         const raw = this.kv.get(from);
-        if (raw === null || !isWithoutLocation(raw) || this.kv.get(to) !== null) return;
-        try {
-            this.kv.set(to, raw);
-        } catch (e) {
-            console.error('[SyncBaselineStore] Taking over the stored baselines failed', e);
-            return;
+        if (raw === null || !isWithoutLocation(raw)) return;
+        if (this.kv.get(to) === null) {
+            try {
+                this.kv.set(to, raw);
+            } catch (e) {
+                console.error('[SyncBaselineStore] Taking over the stored baselines failed', e);
+                return;
+            }
         }
         this.kv.remove(from);
     }

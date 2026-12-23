@@ -114,13 +114,13 @@ describe('SyncBaselineStore', () => {
             expect(store.open('s3', null).get('b1')).toEqual({ local: 1, remote: 2 });
         });
 
-        it('stay when the location has its own, going to the next one without', () => {
-            kv.remove('sync_baseline_s3');
+        it('go when the location has its own, and to no later one', () => {
             store.open('s3', 'here').set('b1', { local: 5, remote: 5 });
             kv.set('sync_baseline_s3', earlier);
 
             expect(store.open('s3', 'here').get('b1')).toEqual({ local: 5, remote: 5 });
-            expect(store.open('s3', 'there').get('b1')).toEqual({ local: 1, remote: 2 });
+            expect(kv.keys()).toEqual([KEY]);
+            expect(store.open('s3', 'there').get('b1')).toBeUndefined();
         });
 
         it('stay where they are when the storage refuses the move', () => {
@@ -131,6 +131,18 @@ describe('SyncBaselineStore', () => {
 
             expect(error).toHaveBeenCalledOnce();
             expect(store.open('s3', 'here').get('b1')).toEqual({ local: 1, remote: 2 });
+        });
+
+        it('go at the next opening when the location has stored its own since the storage refused the move', () => {
+            vi.spyOn(console, 'error').mockImplementation(() => undefined);
+            vi.spyOn(kv, 'set').mockImplementationOnce(() => { throw new DOMException('full', 'QuotaExceededError'); });
+            store.open('s3', 'here').set('b2', { local: 3, remote: 3 });
+
+            const next = store.open('s3', 'here');
+
+            expect([next.get('b1'), next.get('b2')]).toEqual([undefined, { local: 3, remote: 3 }]);
+            expect(kv.keys()).toEqual([KEY]);
+            expect(store.open('s3', 'there').get('b1')).toBeUndefined();
         });
 
         it.each(['', '{"books":', 'null'])('go nowhere when they are %s', value => {

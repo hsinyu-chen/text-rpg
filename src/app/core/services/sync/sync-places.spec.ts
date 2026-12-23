@@ -220,6 +220,22 @@ describe('A device that syncs at two places', () => {
             expect(await syncAt(d, away)).toEqual({ conflicts: [], here: [STARTED], cloud: [STARTED] });
         });
 
+        it.each<[string, () => Promise<void>]>([
+            ['a tab of such a build syncs on', async () => { await syncAt(d, home); }],
+            ['it went back to such a build and forth again', async () => { await syncEarlier(); await d.play('X', 'b2'); await syncAt(d, home); }],
+        ])('lets no older version at a new place replace its turns after %s', async (_what, meanwhile) => {
+            await syncAt(d, home);
+            await d.play('X', 'b1');
+            await syncEarlier();
+            await meanwhile();
+            const played = shown(d.books.values());
+            const third = world.addCloud();
+            await syncAt(other, third);
+
+            expect(await syncAt(d, third)).toEqual({ conflicts: [], here: played, cloud: played });
+            expect(await syncAt(d, home)).toEqual({ conflicts: [], here: played, cloud: played });
+        });
+
         it('loses nothing going back to such a build and forth again', async () => {
             const played: string[] = [];
             const play = async (device: SyncDevice, text: string) => { await device.play('X', text); played.push(text); };
