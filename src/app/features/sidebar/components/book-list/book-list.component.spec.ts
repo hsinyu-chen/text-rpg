@@ -3,6 +3,7 @@ import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { MatDialog } from '@angular/material/dialog';
 import { MatSnackBar } from '@angular/material/snack-bar';
+import { Subject, of, type Observable } from 'rxjs';
 import { I18nService } from '@app/core/i18n';
 import type { Book, Collection } from '@app/core/models/types';
 import { AgentBookJumperService, type BookJumpRequest } from '@app/core/services/agent-hints/agent-book-jumper.service';
@@ -15,6 +16,7 @@ import { LLMProviderRegistryService } from '@app/core/services/llm-provider-regi
 import { LoadingService } from '@app/core/services/loading.service';
 import { SessionService } from '@app/core/services/session.service';
 import { BookRepository } from '@app/core/services/storage/book.repository';
+import { AutoSyncScheduler } from '@app/core/services/sync/auto-sync-scheduler.service';
 import { SyncBackendResolver } from '@app/core/services/sync/sync-backend-resolver.service';
 import { SyncService } from '@app/core/services/sync/sync.service';
 import type { SyncReport } from '@app/core/services/sync/sync.types';
@@ -44,11 +46,14 @@ const BOOK: Book = {
     },
 };
 
+const REPORT: SyncReport = { uploaded: 1, downloaded: 2, deleted: 0, errors: [], conflicts: [] };
+
 function setup(syncBackends: Partial<SyncBackendResolver> = { activeBackendLabel: signal('S3-compatible') }, report?: SyncReport) {
     const session = {
         currentBookId: signal<string | null>(null),
         deleteBook: vi.fn<(id: string) => Promise<void>>(async () => undefined),
         loadBook: vi.fn<(id: string) => Promise<void>>(async () => undefined),
+        renameBook: vi.fn<(id: string, name: string) => Promise<void>>(async () => undefined),
     };
     const dialog = {
         confirm: vi.fn<(message: string) => Promise<boolean>>(async () => true),
@@ -62,30 +67,38 @@ function setup(syncBackends: Partial<SyncBackendResolver> = { activeBackendLabel
     };
     const jumps = signal<BookJumpRequest | null>(null);
     const snackBar = { open: vi.fn() };
+    const matDialog = { open: vi.fn((): { afterClosed: () => Observable<string | undefined> } => ({ afterClosed: () => of(undefined) })) };
+    const bookRepo = { list: vi.fn<() => Promise<Book[]>>(async () => [BOOK]) };
+    const autoSync = { lastSyncAt: signal(0) };
+    const syncAll = async () => {
+        autoSync.lastSyncAt.update(at => at + 1);
+        return report;
+    };
     const translate = (key: string, params?: Record<string, string | number>) => (params ? `${key} ${JSON.stringify(params)}` : key);
     TestBed.configureTestingModule({
         providers: [
             { provide: SessionService, useValue: session },
             { provide: DialogService, useValue: dialog },
             { provide: SyncTombstoneTracker, useValue: tombstones },
-            { provide: I18nService, useValue: { translate } },
-            { provide: BookRepository, useValue: { list: async () => [BOOK] } },
+            { provide: I18nService, useValue: { currentLang: signal('en'), translate } },
+            { provide: BookRepository, useValue: bookRepo },
             { provide: CollectionService, useValue: collections },
             { provide: CostService, useValue: { displayCurrency: signal('USD'), displayRate: signal(1) } },
             { provide: AgentBookJumperService, useValue: { request: jumps } },
             { provide: GameEngineService, useValue: {} },
-            { provide: GameStateService, useValue: {} },
+            { provide: GameStateService, useValue: { isBusy: signal(false) } },
             { provide: LLMProviderRegistryService, useValue: {} },
-            { provide: MatDialog, useValue: {} },
+            { provide: MatDialog, useValue: matDialog },
             { provide: LoadingService, useValue: { show: vi.fn(), hide: vi.fn() } },
             { provide: MatSnackBar, useValue: snackBar },
-            { provide: SyncService, useValue: { syncAll: async () => report } },
+            { provide: SyncService, useValue: { syncAll } },
+            { provide: AutoSyncScheduler, useValue: autoSync },
             { provide: SyncBackendResolver, useValue: syncBackends },
         ],
     });
     const component = TestBed.runInInjectionContext(() => new BookListComponent());
     const reload = vi.spyOn(component, 'loadBooks').mockResolvedValue(undefined);
-    return { component, session, dialog, tombstones, collections, jumps, snackBar, reload };
+    return { component, session, dialog, tombstones, collections, jumps, snackBar, matDialog, bookRepo, autoSync, reload };
 }
 
 describe('BookListComponent — the sync source it names', () => {
@@ -197,7 +210,6 @@ describe('BookListComponent — a Book whose collection is not on this device', 
 
 describe('BookListComponent — the result of a manual sync', () => {
     const backends = { activeBackendLabel: signal('S3-compatible'), activeBackendId: signal('s3' as const), isReady: () => true };
-    const REPORT: SyncReport = { uploaded: 1, downloaded: 2, deleted: 0, errors: [], conflicts: [] };
     const conflicts: SyncReport['conflicts'] = [{ bookId: 'b1', name: 'Act 1', outcome: 'kept', copy: { id: 'c1', name: 'Act 1 (copy)' } }];
     const told = 'sync.conflicts.keptOne {"name":"Act 1","copy":"Act 1 (copy)"}';
 
@@ -216,5 +228,96 @@ describe('BookListComponent — the result of a manual sync', () => {
 
         expect(s.snackBar.open).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(text), 'ui.CLOSE', config);
         if (report.conflicts) expect(s.snackBar.open.mock.calls[0][0]).toContain(told);
+    });
+});
+
+describe('BookListComponent — after a sync', () => {
+    const copy: Book = { ...BOOK, id: 'b2', name: 'Act 1 (copy)', createdAt: 2 };
+
+    async function render(shown = true) {
+        const s = setup({ activeBackendLabel: signal('S3-compatible'), activeBackendId: signal('s3'), isReady: () => true } as unknown as Partial<SyncBackendResolver>, REPORT);
+        s.collections.collections.set([
+            { id: 'root', name: 'Unsorted', createdAt: 0, updatedAt: 0 },
+            { id: 'c1', name: 'Tales', createdAt: 1, updatedAt: 1 },
+        ]);
+        const fixture = TestBed.createComponent(BookListComponent);
+        fixture.componentRef.setInput('shown', shown);
+        const settle = async () => {
+            await fixture.whenStable();
+            await new Promise<void>(resolve => setTimeout(resolve));
+            await fixture.whenStable();
+        };
+        await settle();
+        s.bookRepo.list.mockClear();
+        const host: HTMLElement = fixture.nativeElement;
+        const titles = () => [...host.querySelectorAll('.book-title')];
+        /** An automatic sync that left `books` on this device. */
+        const autoSync = async (books: Book[]) => {
+            s.bookRepo.list.mockResolvedValue(books);
+            s.autoSync.lastSyncAt.update(at => at + 1);
+            await settle();
+        };
+        return { ...s, fixture, host, settle, titles, autoSync };
+    }
+
+    it('shows the copy an automatic sync went on in as the open Book, loading once', async () => {
+        const s = await render();
+        s.session.currentBookId.set('b1');
+        await s.settle();
+
+        s.session.currentBookId.set('b2');
+        await s.autoSync([{ ...BOOK, name: 'Act 1, elsewhere' }, copy]);
+
+        expect(s.titles().map(t => [t.textContent.trim(), t.closest('mat-list-item')?.classList.contains('active-book')])).toEqual([
+            ['Act 1 (copy)', true], ['Act 1, elsewhere', false],
+        ]);
+        expect(s.bookRepo.list).toHaveBeenCalledOnce();
+    });
+
+    it('loads once after a sync by hand', async () => {
+        const s = await render();
+        s.bookRepo.list.mockResolvedValue([BOOK, copy]);
+
+        s.host.querySelector<HTMLButtonElement>('.sync-btn')?.click();
+        await s.settle();
+
+        expect(s.titles()).toHaveLength(2);
+        expect(s.bookRepo.list).toHaveBeenCalledOnce();
+    });
+
+    it('waits with it while its panel is closed, and loads once when that opens', async () => {
+        const s = await render(false);
+        await s.autoSync([BOOK, copy]);
+        expect(s.bookRepo.list).not.toHaveBeenCalled();
+
+        s.fixture.componentRef.setInput('shown', true);
+        await s.settle();
+
+        expect(s.titles()).toHaveLength(2);
+        expect(s.bookRepo.list).toHaveBeenCalledOnce();
+    });
+
+    it('keeps the name being typed, the open menu, the row and the open collection', async () => {
+        const s = await render();
+        const typed = new Subject<string>();
+        s.matDialog.open.mockReturnValue({ afterClosed: () => typed });
+        const row = s.host.querySelector('[data-book-id="b1"]');
+        s.host.querySelector<HTMLButtonElement>('[data-book-action="rename-book"]')?.click();
+        s.host.querySelector<HTMLButtonElement>('.sync-more-btn')?.click();
+        await s.settle();
+
+        await s.autoSync([{ ...BOOK, lastActiveAt: 9 }, copy]);
+
+        expect(s.titles()).toHaveLength(2);
+        expect(s.host.ownerDocument.querySelector('.mat-mdc-menu-panel')).not.toBeNull();
+        expect(row?.isConnected).toBe(true);
+        typed.next('Act one');
+        typed.complete();
+        await s.settle();
+        expect(s.session.renameBook).toHaveBeenCalledExactlyOnceWith('b1', 'Act one');
+
+        s.host.querySelector<HTMLElement>('[data-collection-id="c1"]')?.click();
+        await s.autoSync([BOOK]);
+        expect(['root', 'c1'].map(id => s.fixture.componentInstance.isExpanded(id))).toEqual([false, true]);
     });
 });

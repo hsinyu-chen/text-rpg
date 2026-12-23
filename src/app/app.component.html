@@ -8,7 +8,7 @@
         <!-- Book List (Right Sidebar) -->
         <mat-sidenav position="end" mode="over" [opened]="bookListOpen()" (closed)="closeBookList()"
             class="book-list-sidebar">
-            <app-book-list (closePanel)="closeBookList()"></app-book-list>
+            <app-book-list [shown]="bookListOpen()" (closePanel)="closeBookList()"></app-book-list>
         </mat-sidenav>
 
         <!-- Main Content (Chat) -->

@@ -103,8 +103,6 @@ export class AppComponent {
     { initialValue: false }
   );
 
-  bookList = viewChild(BookListComponent);
-
   // Manual toggle
   sidebarOpen = signal(true);
   bookListOpen = signal(false);
@@ -321,9 +319,6 @@ export class AppComponent {
 
   toggleBookList() {
     this.bookListOpen.update(v => !v);
-    if (this.bookListOpen() && this.bookList()) {
-      void this.bookList()!.loadBooks();
-    }
   }
 
   closeBookList() {

@@ -1,4 +1,4 @@
-import { DestroyRef, Injectable, effect, inject, untracked } from '@angular/core';
+import { DestroyRef, Injectable, effect, inject, signal, untracked } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { DOCUMENT } from '@angular/common';
 import { MatSnackBar, MatSnackBarRef, TextOnlySnackBar } from '@angular/material/snack-bar';
@@ -37,7 +37,9 @@ export class AutoSyncScheduler {
     private readonly i18n = inject(I18nService);
 
     private readonly trigger$ = new Subject<Trigger>();
-    private lastSyncAt = 0;
+    private readonly syncedAt = signal(0);
+    /** When the last sync that {@link notifySyncCompleted} told of ended, automatic or by hand; 0 before the first. */
+    readonly lastSyncAt = this.syncedAt.asReadonly();
     private failureCount = 0;
     /**
      * True between the moment a debounce-eligible trigger fires and the
@@ -119,7 +121,7 @@ export class AutoSyncScheduler {
      * auto-sync failures shouldn't keep the breaker tripped.
      */
     notifySyncCompleted(): void {
-        this.lastSyncAt = Date.now();
+        this.syncedAt.set(Date.now());
         this.failureCount = 0;
     }
 
@@ -220,7 +222,7 @@ export class AutoSyncScheduler {
             if (this.doc.visibilityState === 'hidden') {
                 this.flush();
             } else if (this.doc.visibilityState === 'visible') {
-                if (Date.now() - this.lastSyncAt > VISIBILITY_COOLDOWN_MS) {
+                if (Date.now() - this.lastSyncAt() > VISIBILITY_COOLDOWN_MS) {
                     this.schedule(true);
                 }
             }

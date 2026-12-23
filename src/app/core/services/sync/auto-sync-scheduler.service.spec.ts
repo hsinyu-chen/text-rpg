@@ -315,6 +315,35 @@ describe('AutoSyncScheduler and SyncService', () => {
         });
     });
 
+    describe('the time the last sync ended', () => {
+        it.each<[string, () => unknown]>([
+            ['an automatic sync', () => scheduler.schedule(true)],
+            ['the sync at start-up', () => sync.bootSync()],
+            ['a sync by hand', () => sync.syncAll()],
+            ['a force pull', () => sync.forcePullAll({ skipSnapshot: true })],
+            ['a restore', () => sync.restoreSnapshot('snap-1', { skipPreRestoreSnapshot: true })],
+        ])('is told once %s has ended', async (_case, start) => {
+            const release = hold();
+            void start();
+            await settle();
+            expect(scheduler.lastSyncAt()).toBe(0);
+
+            release();
+            await settle();
+
+            expect(scheduler.lastSyncAt()).toBeGreaterThan(0);
+        });
+
+        it('stays as it was after a sync that failed', async () => {
+            file.authenticate.mockRejectedValue(new Error('offline'));
+
+            scheduler.schedule(true);
+            await settle();
+
+            expect(scheduler.lastSyncAt()).toBe(0);
+        });
+    });
+
     describe('a manual sync asked for while an automatic one runs', () => {
         it('joins it and shares its report when both go the same way', async () => {
             const release = hold();

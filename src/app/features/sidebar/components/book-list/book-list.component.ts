@@ -1,4 +1,4 @@
-import { Component, effect, inject, signal, output, computed, linkedSignal } from '@angular/core';
+import { Component, effect, inject, input, signal, output, computed, linkedSignal, untracked } from '@angular/core';
 import { DatePipe, DOCUMENT } from '@angular/common';
 import { MatListModule } from '@angular/material/list';
 import { MatMenuModule } from '@angular/material/menu';
@@ -16,6 +16,7 @@ import { Book, Collection, ROOT_COLLECTION_ID } from '@app/core/models/types';
 import { DialogService } from '@app/core/services/dialog.service';
 import { LoadingService } from '@app/core/services/loading.service';
 import { CollectionService } from '@app/core/services/collection.service';
+import { AutoSyncScheduler } from '@app/core/services/sync/auto-sync-scheduler.service';
 import { SyncService } from '@app/core/services/sync/sync.service';
 import { SyncBackendResolver } from '@app/core/services/sync/sync-backend-resolver.service';
 import { SyncTombstoneTracker } from '@app/core/services/sync/tombstone-tracker.service';
@@ -65,6 +66,7 @@ export class BookListComponent {
     syncBackends = inject(SyncBackendResolver);
     tombstoneTracker = inject(SyncTombstoneTracker);
     private i18n = inject(I18nService);
+    private autoSync = inject(AutoSyncScheduler);
     private bookJumper = inject(AgentBookJumperService);
     private doc = inject(DOCUMENT);
     private lastJumpTick = 0;
@@ -72,6 +74,9 @@ export class BookListComponent {
     private t(key: string, params?: Record<string, string | number>): string {
         return this.i18n.translate(`sidebar.bookList.${key}`, params);
     }
+
+    /** Whether the panel around the list is open; the list exists while it is closed too. */
+    readonly shown = input(false);
 
     readonly rootId = ROOT_COLLECTION_ID;
 
@@ -203,6 +208,12 @@ export class BookListComponent {
 
     constructor() {
         void this.loadBooks();
+
+        effect(() => {
+            if (!this.shown()) return;
+            this.autoSync.lastSyncAt();
+            untracked(() => void this.loadBooks());
+        });
 
         // app://book/<id>[/<action>] or app://collection/<id>[/<action>] link
         // clicked in agent-console → jumper service emits → we resolve the id,
@@ -465,7 +476,7 @@ export class BookListComponent {
             closeOnNavigation: false
         });
         await firstValueFrom(ref.afterClosed());
-        // Reload book list in case the dialog applied a force-pull or restore.
+        // The dialog also saves kept versions as new Books, and a force pull or a restore that fails part way does not count as a sync that ended.
         await this.loadBooks();
     }
 
@@ -491,7 +502,6 @@ export class BookListComponent {
         this.loading.show(this.t('syncingWith', { backend: this.syncBackendLabel() }));
         try {
             const report = await this.syncService.syncAll(direction);
-            await this.loadBooks();
             const summary = this.t('syncSummaryFormat', {
                 uploaded: report.uploaded,
                 downloaded: report.downloaded,
