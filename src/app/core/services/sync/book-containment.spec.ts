@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Book, ChatMessage } from '../../models/types';
-import { holdsAllOf } from './book-containment';
+import { contentOf, holdsAllOf, markOf, partsOf } from './book-containment';
 import { cleanBookForSync } from './clean.util';
 
 const FULL: ChatMessage = {
@@ -52,5 +52,46 @@ describe('holdsAllOf', () => {
             expect(holdsAllOf(book([FULL]), damaged)).toBe(false);
             expect(holdsAllOf(damaged, structuredClone(damaged))).toBe(true);
         }
+    });
+});
+
+describe('the mark of a Book', () => {
+    const plain = book([FULL, { id: 'm2', role: 'user', content: 'on' }], [file('a.md', 'a'), file('b.md', 'b')]);
+    const edited = (edit: (b: Book) => void): Book => {
+        const other = structuredClone(plain);
+        edit(other);
+        return other;
+    };
+
+    it.each<[string, (b: Book) => void]>([
+        ['its name, folder and time', b => { Object.assign(b, { name: 'Renamed', collectionId: 'c2', lastActiveAt: 9 }); }],
+        ['how a message was generated', b => { b.messages[0].thought = 'hm'; }],
+        ['the order of its messages and files', b => { b.messages.reverse(); b.files.reverse(); }],
+        ['an empty field instead of an absent one', b => { b.messages[1].summary = ''; }],
+        ['the tokens counted of a file', b => { b.files[0].tokens = 5; }],
+    ])('has the same content whatever %s', (_what, edit) => {
+        const other = edited(edit);
+
+        expect([holdsAllOf(other, plain), holdsAllOf(plain, other)]).toEqual([true, true]);
+        expect([contentOf(other), partsOf(other)]).toEqual([contentOf(plain), partsOf(plain)]);
+    });
+
+    it.each<[string, (b: Book) => void, number]>([
+        ['content', b => { b.messages[1].content = 'off'; }, 4], ['summary', b => { b.messages[1].summary = 's'; }, 4], ['correction', b => { b.messages[1].correction = 's'; }, 4],
+        ['character log', b => { b.messages[1].character_log = ['s']; }, 4], ['inventory log', b => { b.messages[1].inventory_log = ['s']; }, 4],
+        ['quest log', b => { b.messages[1].quest_log = ['s']; }, 4], ['world log', b => { b.messages[1].world_log = ['s']; }, 4],
+        ['stat change', b => { b.messages[1].stat_delta = [{ key: 'hp', delta: 1 }]; }, 4], ['place in the context', b => { b.messages[1].isRefOnly = true; }, 4],
+        ['id', b => { b.messages[1].id = 'm3'; }, 4], ['absence', b => { b.messages.pop(); }, 3],
+        ['KB file', b => { b.files[0].content = 'c'; }, 4], ['KB file\'s name', b => { b.files[0].name = 'c.md'; }, 4], ['KB file\'s absence', b => { b.files.pop(); }, 3],
+    ])('has another content for another %s', (_what, edit, parts) => {
+        const other = edited(edit);
+
+        expect(contentOf(other)).not.toBe(contentOf(plain));
+        expect(partsOf(other)).toBe(parts);
+    });
+
+    it('tells its name, folder, content and parts, and nothing with a damaged part', () => {
+        expect(markOf({ ...plain, name: 'N', collectionId: 'c1' })).toEqual({ name: 'N', collectionId: 'c1', content: contentOf(plain), parts: 4 });
+        expect(markOf(book([FULL, null as unknown as ChatMessage]))).toBeUndefined();
     });
 });

@@ -11,6 +11,7 @@ import { AppConfigStore } from './app-config-store';
 import { KVStore } from './kv/kv-store';
 import { PromptHunkOverrideService } from './prompt-hunk-override.service';
 import { FileUpdate } from './file-update.service';
+import { contentHash } from '../utils/content-hash.util';
 
 export type PromptType = 'action' | 'continue' | 'fastforward' | 'system' | 'postprocess' | 'system_main' | 'protocol_single' | 'protocol_resolver' | 'protocol_narrator' | 'correction' | 'save_manifest' | 'save_inventory_consistency' | 'save_character_state' | 'save_faction_state' | 'save_character_triage' | 'save_faction_triage';
 
@@ -42,21 +43,6 @@ export class InjectionService {
 
     private get profileId(): string {
         return this.state.activePromptProfile();
-    }
-
-    private normalizeLineEndings(str: string): string {
-        return str.replace(/\r\n/g, '\n');
-    }
-
-    private hashString(str: string): string {
-        let hash = 0;
-        if (str.length === 0) return hash.toString();
-        for (let i = 0; i < str.length; i++) {
-            const char = str.charCodeAt(i);
-            hash = ((hash << 5) - hash) + char;
-            hash |= 0;
-        }
-        return hash.toString();
     }
 
     private lsKey(baseKey: string, overrideProfileId?: string): string {
@@ -201,7 +187,7 @@ export class InjectionService {
             await this.prompts.saveProfilePrompt(type, this.profileId, status.serverContent);
         }
 
-        const newHash = this.hashString(this.normalizeLineEndings(status.serverContent));
+        const newHash = contentHash(status.serverContent);
         this.kv.set(this.lsKey(`prompt_last_server_hash_${type}`), newHash);
 
         this.state.promptUpdateStatus.update(map => {
@@ -298,7 +284,7 @@ export class InjectionService {
 
         for (const type of types) {
             const processedServerContent = type.isPost ? type.content : this.applyPromptPlaceholders(type.content, lang);
-            const serverHash = this.hashString(this.normalizeLineEndings(processedServerContent));
+            const serverHash = contentHash(processedServerContent);
             const hashKey = this.lsKey(`prompt_last_server_hash_${type.id}`, currentProfile);
             const modifiedKey = this.lsKey(`prompt_user_modified_${type.id}`, currentProfile);
             const lastServerHash = this.kv.get(hashKey);

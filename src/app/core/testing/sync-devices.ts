@@ -28,6 +28,7 @@ import { AutoSyncScheduler } from '../services/sync/auto-sync-scheduler.service'
 import type { BlobListEntry, BlobMeta, BlobReadResult, BlobStore } from '../services/sync/blob-store';
 import { BookBackupRepository, bookBackupKey } from '../services/sync/book-backup.repository';
 import { BookBackupService } from '../services/sync/book-backup.service';
+import type { BookMark } from '../services/sync/book-containment';
 import { cleanBookForSync, cleanCollectionForSync } from '../services/sync/clean.util';
 import { SLASH_TOMBSTONE_LAYOUT } from '../services/sync/domain/tombstone-repository';
 import { GenericSyncBackend } from '../services/sync/generic-sync-backend';
@@ -389,8 +390,14 @@ export class SyncDevice {
     /** More services of the app running now, over the ones here. */
     extend(providers: readonly Provider[]): EnvironmentInjector { return createEnvironmentInjector([...providers], this.injector); }
 
+    /** The times of the baseline of `bookId`; what it was matched as is in {@link matchedAs}. */
     baseline(bookId: string): BookBaseline | undefined {
-        return this.injector.get(SyncBaselineStore).open('s3').get(bookId);
+        const known = this.injector.get(SyncBaselineStore).open('s3').get(bookId);
+        return known && { local: known.local, remote: known.remote };
+    }
+
+    matchedAs(bookId: string): BookMark | undefined {
+        return this.injector.get(SyncBaselineStore).open('s3').get(bookId)?.matched;
     }
 
     setBaseline(bookId: string, baseline: BookBaseline): void {

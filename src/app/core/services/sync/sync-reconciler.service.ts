@@ -11,7 +11,7 @@ import { BookBackupService } from './book-backup.service';
 import { hasDamagedPart, holdsAllOf } from './book-containment';
 import { BookPair, deletionTime, judgeTimes, judgeVersions } from './book-direction';
 import { cleanBookForSync } from './clean.util';
-import { UNJUDGED_REMOTE, UNSEEN_REMOTE, type SyncBaseline } from './sync-baseline.store';
+import { UNJUDGED_REMOTE, UNSEEN_REMOTE, baselineOf, type SyncBaseline } from './sync-baseline.store';
 
 /** A Book whose version on this device must be kept as a copy, as the sync listed it. */
 export interface BookConflict {
@@ -47,13 +47,13 @@ function emptyReport(): SyncReport {
     return { uploaded: 0, downloaded: 0, deleted: 0, errors: [], conflicts: [] };
 }
 
-/** Uploads `entity` and, with a `baseline`, records both sides at the time it sent; rejects when the write fails. */
+/** Uploads `entity` and, with a `baseline`, which only Books have, records it as matched at the time it sent; rejects when the write fails. */
 export async function writeToCloud(
     backend: SyncBackend, adapter: ResourceAdapter, resource: SyncResource, entity: SyncEntity, baseline: SyncBaseline | null,
 ): Promise<void> {
     const { json, lastActiveAt } = adapter.serialize(entity);
     await backend.write(resource, entity.id, json, lastActiveAt);
-    baseline?.set(entity.id, { local: lastActiveAt, remote: lastActiveAt });
+    baseline?.set(entity.id, baselineOf(entity as Book, lastActiveAt));
 }
 
 export interface ForcePullResult {
@@ -223,7 +223,7 @@ export class SyncReconciler {
                     if (!written) throw new Error('Changed on this device during the pull');
                     report.downloaded++;
                     if (resource === 'book') {
-                        baseline.set(id, { local: adapter.timestampOf(written), remote: lastActiveAt });
+                        baseline.set(id, baselineOf(written as Book, lastActiveAt));
                         if (id === activeBookId) activeBookOverwritten = true;
                     }
                 } catch (e) {
@@ -545,9 +545,13 @@ export class SyncReconciler {
         const times = `local=${pair.local}, remote=${pair.remote}, baseline=${pair.known ? `${pair.known.local}/${pair.known.remote}` : 'none'}`;
         const log = (what: string) => console.log(`[Sync book ${id.slice(0, 8)}] ${what} (${times})`);
 
+        // A baseline that does not tell what the Book was is filled in while both versions still are the ones it is of:
+        // older builds record the time here also for a cloud version they never matched.
+        if (pair.known?.local === pair.local && pair.known.remote === pair.remote) this.recordMatch(round, local, pair.remote);
+
         switch (judgeTimes(pair)) {
             case 'matched':
-                round.baseline.set(id, { local: pair.local, remote: pair.remote });
+                this.recordMatch(round, local, pair.remote);
                 return;
             case 'none':
                 return;
@@ -586,7 +590,7 @@ export class SyncReconciler {
 
         switch (judgeVersions(pair, cleanBookForSync(local), cloud)) {
             case 'matched':
-                round.baseline.set(id, { local: pair.local, remote: pair.remote });
+                this.recordMatch(round, local, pair.remote);
                 return;
             case 'none':
                 return;
@@ -618,6 +622,13 @@ export class SyncReconciler {
                 console.warn(`[Sync book ${id.slice(0, 8)}] each side has what the other lacks → conflict (${times})`);
                 round.conflicts.push({ id, name: local.name, local: pair.local, cloud: { book: cloud, listedAt: pair.remote } });
         }
+    }
+
+    /** Records `local` as matching the version listed at `remote`. What the Book was at its time, once recorded, stands: a save can change a Book and leave its time alone. */
+    private recordMatch(round: Round, local: Book, remote: number): void {
+        const known = round.baseline.get(local.id);
+        const settled = known?.matched && known.local === this.adapters.get('book').timestampOf(local);
+        round.baseline.set(local.id, settled ? { ...known, remote } : baselineOf(local, remote));
     }
 
     private fail(report: Pick<SyncReport, 'errors'>, error: Omit<SyncError, 'message'>, what: string, e: unknown): void {
@@ -721,7 +732,7 @@ export class SyncReconciler {
             }
             report.downloaded++;
             if (resource === 'book') round.downloadedBookIds.add(id);
-            this.baselineFor(round, resource)?.set(id, { local: adapter.timestampOf(written), remote: listedAt });
+            this.baselineFor(round, resource)?.set(id, baselineOf(written as Book, listedAt));
 
             // Self-heal: if the body's lastActiveAt differs from what list()
             // reported via metadata, the cloud's `last_active` metadata is

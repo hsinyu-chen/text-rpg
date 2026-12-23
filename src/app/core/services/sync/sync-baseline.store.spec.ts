@@ -2,7 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TestBed } from '@angular/core/testing';
 import { InMemoryKVStore } from '../../testing/in-memory-kv-store';
 import { KVStore } from '../kv/kv-store';
-import { SyncBaselineStore } from './sync-baseline.store';
+import type { BookMark } from './book-containment';
+import { SyncBaselineStore, type BookBaseline } from './sync-baseline.store';
 
 const KEY = 'sync_baseline_s3';
 
@@ -40,6 +41,44 @@ describe('SyncBaselineStore', () => {
         s3.retainOnly(new Set(['b1', 'b2']));
 
         expect(set).not.toHaveBeenCalled();
+    });
+
+    describe('what a Book was when it matched', () => {
+        const matched: BookMark = { name: 'Act 1', collectionId: 'root', content: '123', parts: 2 };
+        const at = (mark?: Partial<BookMark>): BookBaseline => ({ local: 10, remote: 20, ...(mark && { matched: { ...matched, ...mark } }) });
+
+        it('is stored and read with the times', () => {
+            store.open('s3').set('b1', at({}));
+
+            expect(stored()).toEqual({ books: { b1: at({}) } });
+            expect(store.open('s3').get('b1')).toEqual(at({}));
+        });
+
+        it.each<[string, BookBaseline, BookBaseline]>([
+            ['is added to a baseline without it', at(), at({})],
+            ['goes when the version now matched, of the same times, has none', at({}), at()],
+            ['is not written again', at({}), at({})],
+            ['is replaced by another one', at({}), at({ content: '456', parts: 3 })],
+            ['is replaced by another name', at({}), at({ name: 'Act 2' })],
+            ['is replaced by another folder', at({}), at({ collectionId: 'c1' })],
+            ['goes with the version it was of', at({}), { local: 11, remote: 20 }],
+        ])('%s', (_what, held, next) => {
+            store.open('s3').set('b1', held);
+            const write = vi.spyOn(kv, 'set');
+
+            store.open('s3').set('b1', next);
+
+            expect(store.open('s3').get('b1')).toEqual(next);
+            expect(write).toHaveBeenCalledTimes(JSON.stringify(next) === JSON.stringify(held) ? 0 : 1);
+        });
+
+        it.each<[string, unknown]>([
+            ['a part of it missing', { name: 'Act 1', collectionId: 'root', content: '123' }], ['a part of another type', { ...matched, content: 123 }], ['no object', 'Act 1'], ['null', null],
+        ])('is read as not known with %s, the times staying', (_what, mark) => {
+            kv.set(KEY, JSON.stringify({ books: { b1: { local: 10, remote: 20, matched: mark } } }));
+
+            expect(store.open('s3').get('b1')).toEqual({ local: 10, remote: 20 });
+        });
     });
 
     it('leaves what the sync of another tab stored meanwhile', () => {

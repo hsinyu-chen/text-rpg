@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Book, ChatMessage } from '../../models/types';
 import { SyncWorld, buildBook, textsOf, type FakeBlobStore, type SyncDevice } from '../../testing/sync-devices';
-import { UNJUDGED_REMOTE, type BookBaseline } from './sync-baseline.store';
+import { markOf } from './book-containment';
+import { UNJUDGED_REMOTE, UNSEEN_REMOTE, type BookBaseline } from './sync-baseline.store';
 import type { SyncDirection } from './sync.types';
 
 const message = (text: string): ChatMessage => ({ id: `id-${text}`, role: 'model', content: text });
@@ -711,6 +712,71 @@ describe('SyncReconciler over a Book both sides hold', () => {
             await device.runSync('push-only');
 
             expect([device.baseline('gone'), device.baseline('X')]).toEqual([undefined, { local: 1, remote: 1 }]);
+        });
+
+        describe('with what the Book was matched as', () => {
+            it.each<[string, SyncDirection, Book | null, Book | null, 'here' | 'cloud']>([
+                ['uploaded', 'two-way', version(300, 'a', 'b'), null, 'here'],
+                ['downloaded', 'two-way', null, version(300, 'a', 'b'), 'cloud'],
+                ['downloaded over the one here', 'pull-only', version(200, 'a'), version(300, 'a', 'b'), 'cloud'],
+                ['found at one time on both sides', 'two-way', version(300, 'a'), version(300, 'a'), 'here'],
+                ['taken from the cloud next to a copy', 'two-way', version(200, 'a', 'c'), version(300, 'a', 'b'), 'cloud'],
+            ])('for a version %s, %s', async (_what, direction, mine, theirs, which) => {
+                if (mine) device.put(mine);
+                if (theirs) cloud.putBook(theirs);
+
+                await device.runSync(direction);
+
+                expect(device.matchedAs('X')).toEqual(markOf((which === 'here' ? mine : theirs)!));
+            });
+
+            it.each<[string, () => Promise<unknown>, 'here' | 'cloud']>([
+                ['a force push', () => device.sync.forcePushAll({ skipSnapshot: true }), 'here'],
+                ['a force pull', () => device.sync.forcePullAll({ skipSnapshot: true }), 'cloud'],
+            ])('after %s', async (_what, force, which) => {
+                const [mine, theirs] = [version(300, 'a'), version(300, 'a', 'b')];
+                device.put(mine);
+                cloud.putBook(theirs);
+                device.setBaseline('X', { local: 300, remote: 300, matched: markOf(version(300)) });
+
+                await device.act(force);
+
+                expect(device.matchedAs('X')).toEqual(markOf(which === 'here' ? mine : theirs));
+            });
+
+            it.each<[string, Book, boolean]>([
+                ['is filled in while the version here still is that one', version(500, 'a'), true],
+                ['is left out once this device changed the Book', version(600, 'a'), false],
+            ])('when the baseline does not tell it, %s', async (_what, mine, filled) => {
+                device.put(mine);
+                cloud.putBook(version(300, 'a'));
+                device.setBaseline('X', { local: 500, remote: 300 });
+
+                await device.runSync('pull-only');
+
+                expect([device.baseline('X'), device.matchedAs('X')]).toEqual([{ local: 500, remote: 300 }, filled ? markOf(mine) : undefined]);
+            });
+
+            it.each([500, 300])('and leaves it, last listed at %d, when only the content here changed, by a save that left the time alone', async remote => {
+                device.put(version(500, 'a', 'failed turn'));
+                cloud.putBook(version(500, 'a'));
+                const matched = markOf(version(500, 'a'));
+                device.setBaseline('X', { local: 500, remote, matched });
+
+                await device.runSync();
+
+                expect([device.baseline('X'), device.matchedAs('X')]).toEqual([{ local: 500, remote: 500 }, matched]);
+            });
+
+            it.each([UNSEEN_REMOTE, UNJUDGED_REMOTE, 500])('is not filled in while the cloud version is one this device has not taken (%d)', async remote => {
+                device.put(version(500, 'a'));
+                cloud.putBook(version(300, 'a'));
+                device.setBaseline('X', { local: 500, remote });
+
+                await device.runSync('push-only');
+
+                expect([device.baseline('X'), device.matchedAs('X')]).toEqual([{ local: 500, remote }, undefined]);
+            });
         });
     });
 });

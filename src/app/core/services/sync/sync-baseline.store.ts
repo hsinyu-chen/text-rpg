@@ -1,11 +1,22 @@
 import { Injectable, inject } from '@angular/core';
+import type { Book } from '../../models/types';
 import { KVStore } from '../kv/kv-store';
+import { markOf, type BookMark } from './book-containment';
+import { cleanBookForSync } from './clean.util';
 import type { SyncBackendId } from './sync.types';
 
 /** A Book as this device last matched it with the cloud: its own `lastActiveAt` then, and the one the cloud listed. */
 export interface BookBaseline {
     readonly local: number;
     readonly remote: number;
+    /** What the Book was then; `undefined` when that is not known. */
+    readonly matched?: BookMark;
+}
+
+/** The baseline of `book` once this device and the cloud, which lists it at `remote`, both have it. */
+export function baselineOf(book: Book, remote: number): BookBaseline {
+    const version = cleanBookForSync(book);
+    return { local: version.lastActiveAt, remote, matched: markOf(version) };
 }
 
 /**
@@ -30,6 +41,18 @@ export interface SyncBaseline {
 
 const BASELINE_KEY_PREFIX = 'sync_baseline_';
 
+function parseMark(value: unknown): BookMark | undefined {
+    if (value === null || typeof value !== 'object') return undefined;
+    const { name, collectionId, content, parts } = value as Record<string, unknown>;
+    return typeof name === 'string' && typeof collectionId === 'string' && typeof content === 'string' && Number.isFinite(parts)
+        ? { name, collectionId, content, parts: parts as number }
+        : undefined;
+}
+
+function sameMark(a: BookMark | undefined, b: BookMark | undefined): boolean {
+    return a?.name === b?.name && a?.collectionId === b?.collectionId && a?.content === b?.content && a?.parts === b?.parts;
+}
+
 /** The valid entries of a stored value; one that does not parse holds none. */
 function parseBaselines(raw: string | null): Map<string, BookBaseline> {
     const valid = new Map<string, BookBaseline>();
@@ -42,8 +65,10 @@ function parseBaselines(raw: string | null): Map<string, BookBaseline> {
     }
     if (books === null || typeof books !== 'object') return valid;
     for (const [bookId, entry] of Object.entries(books)) {
-        const { local, remote } = (entry ?? {}) as Record<string, unknown>;
-        if (Number.isFinite(local) && Number.isFinite(remote)) valid.set(bookId, { local: local as number, remote: remote as number });
+        const { local, remote, matched } = (entry ?? {}) as Record<string, unknown>;
+        if (!Number.isFinite(local) || !Number.isFinite(remote)) continue;
+        const mark = parseMark(matched);
+        valid.set(bookId, { local: local as number, remote: remote as number, ...(mark && { matched: mark }) });
     }
     return valid;
 }
@@ -61,7 +86,7 @@ class StoredBaseline implements SyncBaseline {
 
     set(bookId: string, baseline: BookBaseline): void {
         const held = this.books.get(bookId);
-        if (held?.local === baseline.local && held.remote === baseline.remote) return;
+        if (held?.local === baseline.local && held.remote === baseline.remote && sameMark(held.matched, baseline.matched)) return;
         this.books.set(bookId, baseline);
         this.store(stored => stored.set(bookId, baseline));
     }

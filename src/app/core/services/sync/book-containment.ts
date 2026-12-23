@@ -1,4 +1,5 @@
 import type { Book, ChatMessage } from '../../models/types';
+import { contentHash } from '../../utils/content-hash.util';
 
 /** The parts of a message a player would miss; how it was generated (thought, usage, progress) is not among them. */
 const MESSAGE_FIELDS = [
@@ -31,4 +32,33 @@ export function holdsAllOf(holder: Book, other: Book): boolean {
             const own = messages.get(m.id);
             return own !== undefined && MESSAGE_FIELDS.every(field => comparable(own[field]) === comparable(m[field]));
         });
+}
+
+/** What a Book was at some time, enough to tell later what changed in it since. */
+export interface BookMark {
+    readonly name: string;
+    readonly collectionId: string;
+    /** The {@link contentOf} it had. */
+    readonly content: string;
+    /** The {@link partsOf} it had. */
+    readonly parts: number;
+}
+
+/** A hash of all {@link holdsAllOf} compares of `book`, the order of its messages and files left out. */
+export function contentOf(book: Book): string {
+    return contentHash(JSON.stringify([
+        book.messages.map(m => JSON.stringify([m.id, ...MESSAGE_FIELDS.map(field => comparable(m[field]))])).sort(),
+        book.files.map(f => JSON.stringify([f.name, f.content])).sort(),
+    ]));
+}
+
+/** How many messages and KB files `book` has. */
+export function partsOf(book: Book): number {
+    return book.messages.length + book.files.length;
+}
+
+/** The mark of `book`; none for one with a damaged part. */
+export function markOf(book: Book): BookMark | undefined {
+    if (hasDamagedPart(book)) return undefined;
+    return { name: book.name, collectionId: book.collectionId, content: contentOf(book), parts: partsOf(book) };
 }

@@ -2,6 +2,7 @@ import { Injectable } from '@angular/core';
 import { LLMPart } from '@hcs/llm-core';
 import { LLM_MARKERS } from '../constants/engine-protocol';
 import { LOCALES } from '../constants/locales';
+import { contentHash } from '../utils/content-hash.util';
 
 /**
  * Service responsible for building and processing Knowledge Base content.
@@ -53,15 +54,6 @@ export class KnowledgeService {
     }
 
     /**
-     * Normalizes line endings to LF (\n) for consistent hashing across platforms.
-     * @param str The input string.
-     * @returns The normalized string.
-     */
-    normalizeLineEndings(str: string): string {
-        return str.replace(/\r\n/g, '\n');
-    }
-
-    /**
      * Normalizes KB text and calculates a hash for cache reuse verification.
      * @param kbText The raw text of the knowledge base.
      * @param modelId The model ID to include in hash calculation.
@@ -70,22 +62,6 @@ export class KnowledgeService {
      */
     calculateKbHash(kbText: string, modelId: string, systemInstruction: string): string {
         const rawInput = (kbText || '') + (modelId || '') + (systemInstruction || '');
-        return this.hashString(this.normalizeLineEndings(rawInput).trim());
-    }
-
-    /**
-     * Generates a 32-bit integer string hash for a given string.
-     * @param str The input string.
-     * @returns The generated hash string.
-     */
-    hashString(str: string): string {
-        let hash = 0;
-        if (str.length === 0) return hash.toString();
-        for (let i = 0; i < str.length; i++) {
-            const char = str.charCodeAt(i);
-            hash = ((hash << 5) - hash) + char;
-            hash |= 0; // Convert to 32bit integer
-        }
-        return hash.toString();
+        return contentHash(rawInput.trim());
     }
 }

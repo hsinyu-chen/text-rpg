@@ -3,7 +3,7 @@ import type { Book } from '@app/core/models/types';
 import { SessionService } from '../session.service';
 import { errMsg } from './error.util';
 import { ResourceAdapterRegistry } from './resource-adapter';
-import type { SyncBaseline } from './sync-baseline.store';
+import { baselineOf, type SyncBaseline } from './sync-baseline.store';
 import { writeToCloud, type BookConflict } from './sync-reconciler.service';
 import type { SyncBackend, SyncDirection, SyncReport } from './sync.types';
 
@@ -49,7 +49,7 @@ export class SyncConflictResolver {
         }
         if (cloud) {
             report.downloaded++;
-            baseline.set(id, { local: cloud.book.lastActiveAt, remote: cloud.listedAt });
+            baseline.set(id, baselineOf(cloud.book, cloud.listedAt));
         } else {
             report.deleted++;
         }
