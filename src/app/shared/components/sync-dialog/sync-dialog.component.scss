@@ -82,10 +82,12 @@ mat-dialog-content {
 }
 
 .direction-icon {
-    @include mat-icon-sized(1.2em);
+    flex-shrink: 0;
+    font-size: 1.2em;
+    width: 1em;
+    height: 1em;
+    line-height: 1;
     margin-inline-start: 0.35em;
-    // Puts the middle of the icon at the middle of the capitals and CJK characters beside it.
-    vertical-align: -0.2em;
 }
 
 .summary {

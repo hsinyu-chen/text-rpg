@@ -13,18 +13,15 @@
             @for (item of items; track item.name) {
             <mat-tab>
                 <ng-template mat-tab-label>
-                    <!-- One inline box, so that the icons sit on the line of the name -->
-                    <span>
-                        <span [class.changed-tab]="item.book !== item.folder">{{ item.name }}</span>
-                        @if (item.writes()) {
-                        @if (item.toFolder()) {
-                        <mat-icon class="direction-icon" aria-hidden="false" [attr.aria-label]="'dialog.syncIconFolder' | translate">folder</mat-icon>
-                        }
-                        @if (item.toBook()) {
-                        <mat-icon class="direction-icon" aria-hidden="false" [attr.aria-label]="'dialog.syncIconBook' | translate">menu_book</mat-icon>
-                        }
-                        }
-                    </span>
+                    <span [class.changed-tab]="item.book !== item.folder">{{ item.name }}</span>
+                    @if (item.writes()) {
+                    @if (item.toFolder()) {
+                    <mat-icon class="direction-icon" aria-hidden="false" [attr.aria-label]="'dialog.syncIconFolder' | translate">folder</mat-icon>
+                    }
+                    @if (item.toBook()) {
+                    <mat-icon class="direction-icon" aria-hidden="false" [attr.aria-label]="'dialog.syncIconBook' | translate">menu_book</mat-icon>
+                    }
+                    }
                 </ng-template>
             </mat-tab>
             }
