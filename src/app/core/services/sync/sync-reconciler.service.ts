@@ -815,8 +815,13 @@ export class SyncReconciler {
                 return;
             }
             report.downloaded++;
-            if (resource === 'book') round.downloadedBookIds.add(id);
-            this.baselineFor(round, resource)?.set(id, baselineOf(written as Book, listedAt));
+            if (resource === 'book') {
+                round.downloadedBookIds.add(id);
+                const taken = baselineOf(written as Book, listedAt);
+                // A version that did not follow from one here: there was none, or a force pull was to replace it.
+                if (expectedLocal === null || round.baseline.get(id)?.remote === UNSEEN_REMOTE) round.baseline.setReplaced(id, taken);
+                else round.baseline.set(id, taken);
+            }
 
             // Self-heal: if the body's lastActiveAt differs from what list()
             // reported via metadata, the cloud's `last_active` metadata is

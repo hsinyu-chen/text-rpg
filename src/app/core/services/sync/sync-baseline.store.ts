@@ -32,7 +32,7 @@ export const UNSEEN_REMOTE = -1;
 export const UNJUDGED_REMOTE = -2;
 
 /**
- * A `remote` that no cloud lists, for a Book whose version here a force pull or a restore at another location replaced:
+ * A `remote` that no cloud lists, for a Book that got a version at another location which did not follow from the one here:
  * this device did not move on from the version in the cloud, so what `matched` tells is all that counts, not the times.
  */
 export const REPLACED_HERE_REMOTE = -3;
@@ -41,7 +41,7 @@ export const REPLACED_HERE_REMOTE = -3;
 export interface SyncBaseline {
     get(bookId: string): BookBaseline | undefined;
     set(bookId: string, baseline: BookBaseline): void;
-    /** {@link set} for a version that a force pull or a restore put in place of the one here: the Book becomes {@link REPLACED_HERE_REMOTE} at every other location that knows it. */
+    /** {@link set} for a version that did not follow from the one here, as after a force pull, a restore or with none here: the Book becomes {@link REPLACED_HERE_REMOTE} at every other location that knows it. */
     setReplaced(bookId: string, baseline: BookBaseline): void;
     /** Forgets every Book it holds that is not in `bookIds`. */
     retainOnly(bookIds: ReadonlySet<string>): void;
