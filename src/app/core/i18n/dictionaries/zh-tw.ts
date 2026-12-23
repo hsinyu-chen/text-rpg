@@ -337,7 +337,6 @@ export const zhTW: TranslationDict = {
         payloadJsonTab: 'Payload JSON',
         autoUpdateFiles: '自動更新檔案',
         autoUpdateHint: '檢視 AI 提議的變更，選擇一筆查看詳情。',
-        loadingFilesUpdates: '正在載入檔案與更新…',
         hunksInFile: '此檔案的 Hunks',
         targetLabel: '目標',
         targetPlaceholder: '輸入要尋找的文字…',

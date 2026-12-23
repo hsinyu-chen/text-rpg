@@ -7,12 +7,7 @@
         {{ 'dialog.autoUpdateHint' | translate }}
     </div>
 
-    @if (isInitializing()) {
-    <div class="loading-container">
-        <mat-spinner diameter="48"></mat-spinner>
-        <span>{{ 'dialog.loadingFilesUpdates' | translate }}</span>
-    </div>
-    } @else if (groups().length > 0) {
+    @if (groups().length > 0) {
     <!-- Mat Tab Nav Bar (navigation mode - single editor reused) -->
     <nav mat-tab-nav-bar [tabPanel]="tabPanel" class="file-nav-bar">
         @for (group of groups(); track group.fileName; let i = $index) {

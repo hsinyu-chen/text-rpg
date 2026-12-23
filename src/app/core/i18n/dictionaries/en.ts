@@ -337,7 +337,6 @@ export const en: TranslationDict = {
         payloadJsonTab: 'Payload JSON',
         autoUpdateFiles: 'Auto Update Files',
         autoUpdateHint: 'Review the changes proposed by the AI. Select an update to view details.',
-        loadingFilesUpdates: 'Loading files and updates...',
         hunksInFile: 'Hunks in this File',
         targetLabel: 'Target',
         targetPlaceholder: 'Enter text to find...',

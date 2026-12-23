@@ -83,7 +83,7 @@ export class SidebarFileSyncComponent {
             }
 
             const handle = this.fileSystem.directoryHandle()!;
-            const diffs = await this.fileSystem.compareStorageToDisk(handle);
+            const diffs = await this.fileSystem.compareWithDisk(this.state.loadedFiles(), handle);
 
             const hasDifferences = diffs.some(i => i.status !== 'identical');
             if (!hasDifferences) {
@@ -93,7 +93,7 @@ export class SidebarFileSyncComponent {
 
             const items: SyncItem[] = diffs.map(d => ({
                 name: d.name,
-                localContent: d.dbContent,
+                localContent: d.bookContent,
                 remoteContent: d.diskContent,
                 status: d.status,
                 selected: d.status !== 'identical'

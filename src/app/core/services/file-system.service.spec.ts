@@ -166,4 +166,19 @@ describe('FileSystemService loading the picked folder', () => {
         expectStoreUntouched();
         expect(fileSystem.directoryHandle()).toBe(folder.handle);
     });
+
+    it('compares the folder with the files it is given', async () => {
+        const [same, changed, inBook, emptied] = [ZH_BASIC, ZH.coreFilenames.STORY_OUTLINE, ZH.coreFilenames.WORLD_FACTIONS, ZH_MAGIC];
+        const folder = fakeFolder({ [same]: 'S', [changed]: 'edited', [emptied]: 'M', [EN_BASIC]: 'D', 'notes.txt': 'N' });
+
+        const compared = await fileSystem.compareWithDisk(new Map([[same, 'S'], [changed, 'C'], [inBook, 'B'], [emptied, '']]), folder.handle);
+
+        expect(new Map(compared.map(({ name, ...rest }) => [name, rest]))).toEqual(new Map([
+            [same, { bookContent: 'S', diskContent: 'S', status: 'identical' }],
+            [changed, { bookContent: 'C', diskContent: 'edited', status: 'changed' }],
+            [emptied, { bookContent: '', diskContent: 'M', status: 'changed' }],
+            [inBook, { bookContent: 'B', diskContent: '', status: 'new_in_db' }],
+            [EN_BASIC, { bookContent: '', diskContent: 'D', status: 'new_on_disk' }],
+        ]));
+    });
 });

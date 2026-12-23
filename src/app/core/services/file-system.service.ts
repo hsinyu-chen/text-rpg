@@ -177,12 +177,11 @@ export class FileSystemService {
     }
 
     /**
-     * Compares IndexedDB contents with the physical disk files.
+     * Compares `files`, the open Book's by name, with those in the folder.
      * @returns A list of files and their difference status.
      */
-    async compareStorageToDisk(handle: FileSystemDirectoryHandle): Promise<{ name: string, dbContent: string, diskContent: string, status: 'changed' | 'identical' | 'new_in_db' | 'new_on_disk' }[]> {
-        const dbFiles = await this.files.list();
-        const results: { name: string, dbContent: string, diskContent: string, status: 'changed' | 'identical' | 'new_in_db' | 'new_on_disk' }[] = [];
+    async compareWithDisk(files: ReadonlyMap<string, string>, handle: FileSystemDirectoryHandle): Promise<{ name: string, bookContent: string, diskContent: string, status: 'changed' | 'identical' | 'new_in_db' | 'new_on_disk' }[]> {
+        const results: { name: string, bookContent: string, diskContent: string, status: 'changed' | 'identical' | 'new_in_db' | 'new_on_disk' }[] = [];
 
         // Aggregate known story files from all locales
         const storyFiles = new Set<string>();
@@ -193,7 +192,6 @@ export class FileSystemService {
         });
 
         for (const filename of storyFiles) {
-            const dbFile = dbFiles.find(f => f.name === filename);
             let diskContent: string | null = null;
             try {
                 const fileHandle = await handle.getFileHandle(filename);
@@ -203,19 +201,20 @@ export class FileSystemService {
                 diskContent = null;
             }
 
-            const dbContent = dbFile?.content || '';
+            const inBook = files.has(filename);
+            const bookContent = files.get(filename) ?? '';
             const actualDisk = diskContent || '';
 
-            if (dbFile && diskContent !== null) {
-                if (dbContent === actualDisk) {
-                    results.push({ name: filename, dbContent, diskContent: actualDisk, status: 'identical' });
+            if (inBook && diskContent !== null) {
+                if (bookContent === actualDisk) {
+                    results.push({ name: filename, bookContent, diskContent: actualDisk, status: 'identical' });
                 } else {
-                    results.push({ name: filename, dbContent, diskContent: actualDisk, status: 'changed' });
+                    results.push({ name: filename, bookContent, diskContent: actualDisk, status: 'changed' });
                 }
-            } else if (dbFile && diskContent === null) {
-                results.push({ name: filename, dbContent, diskContent: '', status: 'new_in_db' });
-            } else if (!dbFile && diskContent !== null) {
-                results.push({ name: filename, dbContent: '', diskContent: actualDisk, status: 'new_on_disk' });
+            } else if (inBook && diskContent === null) {
+                results.push({ name: filename, bookContent, diskContent: '', status: 'new_in_db' });
+            } else if (!inBook && diskContent !== null) {
+                results.push({ name: filename, bookContent: '', diskContent: actualDisk, status: 'new_on_disk' });
             }
         }
 

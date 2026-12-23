@@ -114,20 +114,6 @@ mat-tab-nav-panel {
     color: var(--text-secondary);
 }
 
-.loading-container {
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: var(--space-4);
-    color: var(--text-secondary);
-    background: var(--bg-surface);
-    border-radius: var(--radius-lg);
-    margin-bottom: var(--space-4);
-    border: 1px solid var(--border-color);
-}
-
 /* Pane Header with toggle */
 .pane-header {
     display: flex;

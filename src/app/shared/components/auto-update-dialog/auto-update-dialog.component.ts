@@ -3,13 +3,11 @@ import { firstValueFrom } from 'rxjs';
 import { FormsModule } from '@angular/forms';
 import { MatDialogModule, MAT_DIALOG_DATA, MatDialogRef, MatDialog } from '@angular/material/dialog';
 import { MatTabsModule } from '@angular/material/tabs';
-import { MatProgressSpinnerModule } from '@angular/material/progress-spinner';
 import { MatSnackBar } from '@angular/material/snack-bar';
 import { MonacoEditorComponent } from '../monaco-editor/monaco-editor.component';
 import { HunkListComponent } from '../hunk-list/hunk-list.component';
 import { HunkListConfig, HunkSelection } from '../hunk-list/hunk-list.types';
 import { FileUpdate, FileUpdateService } from '@app/core/services/file-update.service';
-import { FileSystemService } from '@app/core/services/file-system.service';
 import { AppConfigStore } from '@app/core/services/app-config-store';
 import { GameStateService } from '@app/core/services/game-state.service';
 import { CORE_MAT } from '@app/shared/material/material-groups';
@@ -51,7 +49,6 @@ interface DialogGroup {
     ...CORE_MAT,
     MatDialogModule,
     MatTabsModule,
-    MatProgressSpinnerModule,
     FormsModule,
     MonacoEditorComponent,
     HunkListComponent,
@@ -69,16 +66,14 @@ export class AutoUpdateDialogComponent {
   private dialog = inject(MatDialog);
   private i18n = inject(I18nService);
   private fileUpdate = inject(FileUpdateService);
-  private fileSystem = inject(FileSystemService);
 
   private t(key: string, params?: Record<string, string | number>): string {
     return this.i18n.translate(`dialog.${key}`, params);
   }
 
-  groups = signal<DialogGroup[]>([]);
+  groups = signal<DialogGroup[]>(this.updatesByFile());
   activeIndex = signal(0);
   selection = signal<HunkSelection | null>(null);
-  isInitializing = signal(true);
   isSidebarOpen = signal(true);
 
   private hunkLists = viewChildren(HunkListComponent);
@@ -104,10 +99,6 @@ export class AutoUpdateDialogComponent {
   hasFixableErrors = computed(() => this.hunkLists().some((c) => c.hasFixableErrors()));
   hasSelectedUpdates = computed(() => this.hunkLists().some((c) => c.hasSelectedItems()));
 
-  constructor() {
-    void this.init();
-  }
-
   toggleSidebar(): void {
     this.isSidebarOpen.update((v) => !v);
   }
@@ -124,7 +115,9 @@ export class AutoUpdateDialogComponent {
     this.monacoEditor()?.revealLine(line);
   }
 
-  private async init(): Promise<void> {
+  /** The updates, applied to the open Book's files in memory: another tab may have put those of its Book into `file_store`. */
+  private updatesByFile(): DialogGroup[] {
+    const files = this.gameState.loadedFiles();
     const updates = [...this.data.updates];
     const lastSceneHunk = this.generateAutoLastSceneHunk(this.data.updates);
     if (lastSceneHunk) updates.push(lastSceneHunk);
@@ -137,13 +130,8 @@ export class AutoUpdateDialogComponent {
 
     const groups: DialogGroup[] = [];
     for (const [fileName, fileUpdates] of map) {
-      let originalContent = '';
-      let exists = true;
-      try {
-        originalContent = await this.fileSystem.readTextFile(fileName);
-      } catch {
-        exists = false;
-      }
+      const exists = files.has(fileName);
+      const originalContent = files.get(fileName) ?? '';
       const processed = this.fileUpdate.preprocessUpdates(fileUpdates, fileName, originalContent);
 
       // Pre-compose the applied result so the editor opens on it instead of
@@ -166,8 +154,7 @@ export class AutoUpdateDialogComponent {
       });
     }
 
-    this.groups.set(groups);
-    this.isInitializing.set(false);
+    return groups;
   }
 
   /**

@@ -1,14 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { HttpClient } from '@angular/common/http';
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { MatDialog } from '@angular/material/dialog';
 import { MatSnackBar } from '@angular/material/snack-bar';
+import { LOCALES } from '@app/core/constants/locales';
 import { I18nService } from '@app/core/i18n';
 import { DialogService } from '@app/core/services/dialog.service';
 import { FileSystemService } from '@app/core/services/file-system.service';
 import { GameStateService } from '@app/core/services/game-state.service';
 import { LoadingService } from '@app/core/services/loading.service';
 import { SessionService, type FileLoadOutcome, type SessionMark } from '@app/core/services/session.service';
+import { FileRepository } from '@app/core/services/storage/file.repository';
+import { fakeFolder } from '@app/core/testing/fake-folder';
+import type { SyncDialogData } from '@app/shared/components/sync-dialog/sync-dialog.component';
 import { SidebarFileSyncComponent } from './sidebar-file-sync.component';
 
 const MARK: SessionMark = { generation: 4 };
@@ -112,5 +117,50 @@ describe('SidebarFileSyncComponent loading files from the folder', () => {
         await makeComponent().loadFilesOnly();
 
         expect(session.loadFiles).not.toHaveBeenCalled();
+    });
+});
+
+describe('SidebarFileSyncComponent syncing with the folder', () => {
+    const { BASIC_SETTINGS, STORY_OUTLINE } = LOCALES['English'].coreFilenames;
+    const alert = vi.fn(async () => undefined);
+    const open = vi.fn<(component: unknown, config: { data: SyncDialogData }) => void>();
+
+    /** Syncs `disk` with an open Book of `ofBook`, while `file_store` holds the files of the Book another tab opened later. */
+    async function sync(ofBook: Record<string, string>, disk: Record<string, string>): Promise<void> {
+        const files = [BASIC_SETTINGS, STORY_OUTLINE].map(name => ({ name, content: 'of the other Book' }));
+        TestBed.configureTestingModule({
+            providers: [
+                FileSystemService,
+                { provide: HttpClient, useValue: {} },
+                { provide: FileRepository, useValue: { list: async () => files } },
+                { provide: GameStateService, useValue: { loadedFiles: signal(new Map(Object.entries(ofBook))) } },
+                { provide: MatDialog, useValue: { open } },
+                { provide: DialogService, useValue: { alert } },
+                { provide: I18nService, useValue: { translate: (k: string) => k } },
+                ...[LoadingService, MatSnackBar, SessionService].map(token => ({ provide: token, useValue: {} })),
+            ],
+        });
+        TestBed.inject(FileSystemService).directoryHandle.set(fakeFolder(disk).handle);
+        await TestBed.runInInjectionContext(() => new SidebarFileSyncComponent()).syncToDisk();
+    }
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+    });
+
+    it('proposes what the open Book holds, not what another tab put into file_store', async () => {
+        await sync({ [BASIC_SETTINGS]: 'played' }, { [BASIC_SETTINGS]: 'on disk' });
+
+        expect(open).toHaveBeenCalledOnce();
+        expect(open.mock.calls[0][1].data.items).toEqual([
+            { name: BASIC_SETTINGS, localContent: 'played', remoteContent: 'on disk', status: 'changed', selected: true },
+        ]);
+    });
+
+    it('says a folder that matches the open Book is in sync', async () => {
+        await sync({ [BASIC_SETTINGS]: 'played' }, { [BASIC_SETTINGS]: 'played' });
+
+        expect(alert).toHaveBeenCalledExactlyOnceWith('sidebar.fileSync.alreadyInSync');
+        expect(open).not.toHaveBeenCalled();
     });
 });
