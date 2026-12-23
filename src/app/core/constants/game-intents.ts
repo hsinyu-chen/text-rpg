@@ -29,6 +29,6 @@ export type GameIntent = typeof GAME_INTENTS[keyof typeof GAME_INTENTS];
  * picker). The chat's last message carrying this intent is the single source
  * of truth for the "pending act advance" lock: deleting that message unlocks,
  * creating the next act moves past it. Must differ from the legacy `'save'`
- * value, which `isLegacySaveMessage` strips on load.
+ * value, which `withoutLegacyForms` strips on load.
  */
 export const SAVE_TRACE_INTENT = 'save_trace';

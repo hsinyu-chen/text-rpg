@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Book } from '../../models/types';
+import type { Book, ChatMessage } from '../../models/types';
 import { SyncWorld, textsOf, type DeviceOptions, type FakeBlobStore, type SyncDevice } from '../../testing/sync-devices';
 import type { SyncDirection } from './sync.types';
 
@@ -248,6 +248,21 @@ async function relabels({ a, world }: Pair): Promise<void> {
     await a.rename('X', 'new');
     await a.move('X', 'f');
     world.tick();
+}
+
+/** Of a stored Book, what loading it leaves out or writes in another way. */
+const CHANGED_BY_LOADING: readonly (readonly [what: string, message: ChatMessage])[] = [
+    ['LaTeX in a summary and a log', { id: 'old', role: 'model', content: 'old', summary: '$\\to$', world_log: ['fog $\\rightarrow$ rain'] }],
+    ['a message of the retired save intent', { id: 'old', role: 'model', content: 'saved', intent: 'save' }],
+];
+
+/** Both devices have X with `message` before its last one; A then opens and saves it, as each start of the app does. */
+async function opensOnA({ a, b, world }: Pair, message: ChatMessage): Promise<void> {
+    await a.change('X', book => { book.messages.unshift(message); });
+    await syncs(world, undefined, a, b);
+    await a.open('X');
+    await a.act(() => a.session.saveCurrentSessionToBook({ bumpTimestamp: false }));
+    expect(a.book('X').messages).not.toEqual(b.book('X').messages);
 }
 
 const PULL: DeviceOptions = { direction: 'pull-only' };
@@ -512,6 +527,36 @@ describe('Books on several devices', () => {
             expect(await settle(world)).toEqual([...world.devices, world.cloud].map(() => sequence.settles));
             expect(world.lost(sequence.texts)).toEqual([]);
             expect(world.devices.flatMap(d => d.errors)).toEqual(sequence.errors ?? []);
+        });
+    });
+
+    describe.each(CHANGED_BY_LOADING)('a Book opened and saved on A, which changes %s', (_what, message) => {
+        it.each(['a', 'b'] as const)('takes B\'s turn under the name A gives it, without a copy, %s syncing first', async first => {
+            const p = await start({}, false);
+            await opensOnA(p, message);
+            await relabels(p);
+            await p.b.play('X', 'b2');
+            p.world.tick();
+
+            await syncs(p.world, undefined, p[first], p[first === 'a' ? 'b' : 'a']);
+
+            for (const books of await settle(p.world)) expect(books).toEqual([expect.stringMatching(/^new \| f \| .*first b2 kb$/)]);
+        });
+
+        it.each<[string, (a: SyncDevice) => Promise<void>, string[]]>([
+            ['A edits a file', a => a.editFile('X', 'fact'), ['first', 'b2', 'kb', 'fact']],
+            ['A rewinds', a => a.rewind('X'), ['first', 'b2', 'kb']],
+        ])('keeps both versions when %s besides and B plays on', async (_change, change, texts) => {
+            const p = await start({}, false);
+            await opensOnA(p, message);
+            await change(p.a);
+            p.world.tick();
+            await turn(p, p.b, 'b2');
+            await syncs(p.world, undefined, p.a);
+
+            expect(p.a.notices.map(n => n.outcome)).toEqual(['kept']);
+            for (const books of await settle(p.world)) expect(books).toHaveLength(2);
+            expect(p.world.lost(texts)).toEqual([]);
         });
     });
 

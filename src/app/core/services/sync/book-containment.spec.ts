@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { LOCALES } from '../../constants/locales';
 import type { Book, ChatMessage } from '../../models/types';
 import { contentOf, holdsAllOf, markOf, partsOf } from './book-containment';
 import { cleanBookForSync } from './clean.util';
@@ -52,6 +53,33 @@ describe('holdsAllOf', () => {
             expect(holdsAllOf(book([FULL]), damaged)).toBe(false);
             expect(holdsAllOf(damaged, structuredClone(damaged))).toBe(true);
         }
+    });
+});
+
+describe('what loading a stored Book changes in it', () => {
+    /** Whether each holds all of the other, and whether they count as one content and length. */
+    const compared = (a: Book, b: Book) => [holdsAllOf(a, b), holdsAllOf(b, a), contentOf(a) === contentOf(b), partsOf(a) === partsOf(b)];
+    const on: ChatMessage = { id: 'm2', role: 'user', content: 'on' };
+
+    it.each<[string, Partial<ChatMessage>, Partial<ChatMessage>]>([
+        ['LaTeX in the content', { content: 'HP $\\rightarrow$ 50' }, { content: 'HP → 50' }],
+        ['LaTeX in the summary', { summary: '$\\alpha$ 門開了' }, { summary: 'α 門開了' }],
+        ['LaTeX in the logs', { character_log: ['好感 $5 \\times 2$'], inventory_log: ['\\rightarrow 鑰匙'], quest_log: ['$\\to$ 燈塔'], world_log: ['\\(a \\to b\\)'] },
+            { character_log: ['好感 5 × 2'], inventory_log: ['→ 鑰匙'], quest_log: ['→ 燈塔'], world_log: ['a → b'] }],
+        ['the old mark of a correction', { correction: undefined, isCorrection: true } as Partial<ChatMessage>, { correction: '(legacy correction — original note unavailable)' }],
+    ])('is no difference: %s', (_what, stored, loaded) => {
+        expect(compared(book([{ ...FULL, ...stored }]), book([{ ...FULL, ...loaded }]))).toEqual([true, true, true, true]);
+    });
+
+    it.each(['save', ...Object.values(LOCALES).map(l => l.intentTags.SAVE)])('is no difference: a message of the intent %s', intent => {
+        expect(compared(book([FULL, { ...on, intent }]), book([FULL]))).toEqual([true, true, true, true]);
+    });
+
+    it('hides neither another text with LaTeX nor a message less beside those left out', () => {
+        const save: ChatMessage = { id: 's1', role: 'user', content: 'save', intent: 'save' };
+
+        expect(compared(book([{ ...FULL, summary: '$\\alpha$ 門' }]), book([{ ...FULL, summary: 'β 門' }]))).toEqual([false, false, false, true]);
+        expect(compared(book([FULL, save]), book([FULL, on]))).toEqual([false, true, false, false]);
     });
 });
 

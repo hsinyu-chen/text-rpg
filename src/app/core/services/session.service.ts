@@ -12,58 +12,17 @@ import { CollectionService } from './collection.service';
 import { LastActiveBookStore } from './last-active-book-store';
 import { AppConfigStore } from './app-config-store';
 import { SessionFileService } from './session-file.service';
-import { GAME_INTENTS } from '../constants/game-intents';
 import { getCoreFilenames, getSectionHeaders } from '../constants/engine-protocol';
 import { I18nService } from '../i18n';
 import { LOCALES } from '../constants/locales';
 import { convertLatexToSymbols, messagesWithSymbols, repairCorruptedLatex } from '../utils/latex.util';
 import { extractActNumberFromKb, formatActName } from '../utils/act-name.util';
+import { withoutLegacyForms } from '../utils/legacy-message.util';
 import { applyFoldToStatsYaml, buildStatBaseline, parseStats } from './stats/stats-yaml.util';
 import { isStatsYamlFilename, priorStatDeltaLists } from './stats/stats-opt-in.util';
 import { computeCurrent } from './stats/stat-ledger.service';
 import { SessionBookWriter, type StalePolicy } from './session-book-writer.service';
 import { BookCopyService, withoutServerCache } from './book-copy.service';
-
-// Legacy saves stored intent as the raw localized tag (e.g. zh-tw "<行動意圖>",
-// en "<Action>") instead of the canonical GAME_INTENTS id. Built dynamically
-// from LOCALES so any supported locale's old saves migrate on load.
-const LEGACY_INTENT_TAG_MAP: Map<string, string> = (() => {
-    const m = new Map<string, string>();
-    for (const locale of Object.values(LOCALES)) {
-        const t = locale.intentTags;
-        m.set(t.ACTION, GAME_INTENTS.ACTION);
-        m.set(t.FAST_FORWARD, GAME_INTENTS.FAST_FORWARD);
-        m.set(t.SYSTEM, GAME_INTENTS.SYSTEM);
-        // Phase A retired the SAVE chat intent; map legacy tag to the bare
-        // literal so isLegacySaveMessage strips these rows on load.
-        m.set(t.SAVE, 'save');
-        m.set(t.CONTINUE, GAME_INTENTS.CONTINUE);
-    }
-    return m;
-})();
-
-function migrateIntent(m: ChatMessage): ChatMessage {
-    if (!m.intent) return m;
-    const canonical = LEGACY_INTENT_TAG_MAP.get(m.intent);
-    return canonical ? { ...m, intent: canonical } : m;
-}
-
-// Phase A retires the chat-side SAVE intent — multi-agent save no longer
-// writes user/model messages into history. Strip pre-existing SAVE rows so
-// the UI doesn't render orphaned chips for a flow that's been removed.
-function isLegacySaveMessage(m: ChatMessage): boolean {
-    return m.intent === 'save';
-}
-
-function migrateLegacyCorrection(raw: ChatMessage & { isCorrection?: boolean }): ChatMessage {
-    if (!('isCorrection' in raw)) return raw;
-    const m: ChatMessage & { isCorrection?: boolean } = { ...raw };
-    if (m.isCorrection && !m.correction) {
-        m.correction = '(legacy correction — original note unavailable)';
-    }
-    delete m.isCorrection;
-    return m;
-}
 
 /**
  * Build a stats block for a brand-new Book — zero usage, no cache, no
@@ -683,9 +642,7 @@ export class SessionService {
             await this.chatRepo.deleteMessages();
             await this.chatRepo.deleteSunkUsage();
             // Repair corrupted LaTeX in existing messages from older sessions
-            const repairedMessages = book.messages
-                .map(raw => migrateLegacyCorrection(migrateIntent(raw)))
-                .filter(m => !isLegacySaveMessage(m))
+            const repairedMessages = withoutLegacyForms(book.messages)
                 .map(m => ({
                     ...m,
                     content: repairCorruptedLatex(m.content),
@@ -1066,9 +1023,7 @@ export class SessionService {
      */
     async importSession(save: SessionSave) {
         // Restore messages (apply same legacy migrations as the other load paths)
-        const migrated = save.messages
-            .map(m => migrateLegacyCorrection(migrateIntent(m)))
-            .filter(m => !isLegacySaveMessage(m));
+        const migrated = withoutLegacyForms(save.messages);
         this.state.messages.set(migrated);
         await this.chatRepo.saveMessages(migrated);
 
@@ -1228,9 +1183,7 @@ export class SessionService {
     async loadHistoryFromStorage() {
         const saved = await this.chatRepo.getMessages();
         if (saved && Array.isArray(saved)) {
-            const migrated = saved
-                .map(m => migrateLegacyCorrection(migrateIntent(m)))
-                .filter(m => !isLegacySaveMessage(m));
+            const migrated = withoutLegacyForms(saved);
             this.state.messages.set(migrated);
             if (saved.length > 0) {
                 this.isContextInjected = true;

@@ -110,7 +110,7 @@ export interface AppLocale {
     /**
      * XML markers wrapped around user input before it's sent to the LLM, AND
      * reverse-mapped from saved chat messages on load (see
-     * `LEGACY_INTENT_TAG_MAP` in session.service.ts). Engine-facing — must
+     * `LEGACY_INTENT_TAG_MAP` in legacy-message.util.ts). Engine-facing — must
      * stay tied to `outputLanguage` so saves from any historical locale
      * still migrate.
      */
