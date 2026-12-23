@@ -5,11 +5,12 @@ import { CollectionService } from '../collection.service';
 import { GameStateService } from '../game-state.service';
 import {
     AutoSyncMode, SyncBackendId, SyncDirection,
-    SyncConflict, SyncReport, ForcePushReport, ForcePullReport
+    SyncReport, ForcePushReport, ForcePullReport
 } from './sync.types';
 import { PromptCloudSyncService } from './prompt-cloud-sync.service';
 import { SnapshotService } from './snapshot.service';
 import { SyncBackendResolver } from './sync-backend-resolver.service';
+import { AutoSyncNoticeService, type SyncRoute } from './auto-sync-notice.service';
 import { AutoSyncScheduler } from './auto-sync-scheduler.service';
 import { SyncReconciler } from './sync-reconciler.service';
 import { SyncBaselineStore } from './sync-baseline.store';
@@ -29,7 +30,7 @@ type OpenBookUpdate = 'reload' | 'offer';
 /** What the operation holding the exclusive slot says of itself: the source and direction of a sync, once it runs. */
 interface ExclusiveRun {
     sync: { readonly source: SyncBackendId; readonly direction: SyncDirection } | null;
-    /** Whether a {@link SyncService.syncAll} shares its report, whose caller then tells of the conflicts. */
+    /** Whether a {@link SyncService.syncAll} shares its report, whose caller then tells of the conflicts and errors. */
     joined: boolean;
 }
 
@@ -39,8 +40,9 @@ interface ExclusiveRun {
  * `inFlight` mutex, and the post-reconcile session reload. Reconciliation
  * itself lives in `SyncReconciler` and settling the conflicts it finds in
  * `SyncConflictResolver`, both against the backend's `SyncBaselineStore`
- * baselines; auto-sync scheduling in `AutoSyncScheduler`; backend resolution
- * in `SyncBackendResolver`; snapshot CRUD in `SnapshotService`.
+ * baselines; auto-sync scheduling in `AutoSyncScheduler`, what those syncs
+ * tell the player in `AutoSyncNoticeService`; backend resolution in
+ * `SyncBackendResolver`; snapshot CRUD in `SnapshotService`.
  */
 @Injectable({ providedIn: 'root' })
 export class SyncService {
@@ -52,6 +54,7 @@ export class SyncService {
     private readonly snapshot = inject(SnapshotService);
     private readonly backends = inject(SyncBackendResolver);
     private readonly scheduler = inject(AutoSyncScheduler);
+    private readonly notices = inject(AutoSyncNoticeService);
     private readonly reconciler = inject(SyncReconciler);
     private readonly conflicts = inject(SyncConflictResolver);
     private readonly baselines = inject(SyncBaselineStore);
@@ -65,12 +68,6 @@ export class SyncService {
      * the user might be mid-typing.
      */
     remoteUpdateAvailable = signal<RemoteUpdateAvailable | null>(null);
-
-    /** The conflicts of the last automatic sync that had any to tell of; a manual sync's caller tells of those in its report. */
-    readonly autoSyncConflicts = signal<readonly SyncConflict[]>([]);
-
-    /** The Books an automatic sync has named as left in conflict since the app started: a push-only one meets them again each time. */
-    private readonly toldLeft = new Set<string>();
 
     /** The open Book a sync or a force pull deleted and the session has not left yet, being in use: a later sync has it leave. */
     private heldDeletion: string | null = null;
@@ -136,7 +133,7 @@ export class SyncService {
      * Reconciles collections, newer-wins, then books, against this device's baselines, in the given direction
      * ({@link SyncDirection}), and settles the conflicts; the report names every Book left in conflict.
      * Joins a running sync of the chosen source in the same direction and shares its report; queues behind anything else.
-     * The caller tells the user of the report's conflicts.
+     * The caller tells the user of the report's conflicts and errors.
      */
     syncAll(direction: SyncDirection = 'two-way'): Promise<SyncReport> {
         const cur = this.inFlight;
@@ -144,7 +141,7 @@ export class SyncService {
             cur.run.joined = true;
             return cur.promise as Promise<SyncReport>;
         }
-        return this.runExclusive(run => this.runSync(direction, 'offer', run));
+        return this.runExclusive(async run => (await this.runSync(direction, 'offer', run)).report);
     }
 
     /**
@@ -156,11 +153,8 @@ export class SyncService {
             if (this.state.status() === 'generating') return null;
             const direction = this.scheduler.activeDirection();
             if (direction === null) return null;
-            const report = await this.runSync(direction, openBook, run);
-            if (run.joined) return report;
-            const untold = report.conflicts.filter(c => c.outcome !== 'left' || !this.toldLeft.has(c.bookId));
-            for (const c of untold) if (c.outcome === 'left') this.toldLeft.add(c.bookId);
-            if (untold.length > 0) this.autoSyncConflicts.set(untold);
+            const { route, report } = await this.runSync(direction, openBook, run);
+            if (!run.joined) this.notices.take(route, report);
             return report;
         });
     }
@@ -180,7 +174,7 @@ export class SyncService {
         }
     }
 
-    private async runSync(direction: SyncDirection, openBook: OpenBookUpdate, run: ExclusiveRun): Promise<SyncReport> {
+    private async runSync(direction: SyncDirection, openBook: OpenBookUpdate, run: ExclusiveRun): Promise<{ route: SyncRoute; report: SyncReport }> {
         run.sync = { source: this.backends.activeBackendId(), direction };
         const backend = await this.backends.getActiveBackend();
         await backend.authenticate();
@@ -196,7 +190,7 @@ export class SyncService {
         this.pruneBackupsInBackground();
 
         this.scheduler.notifySyncCompleted();
-        return totals;
+        return { route: { backendId: backend.id, direction }, report: totals };
     }
 
     /** Not awaited: a sync, and the start-up that may wait for one, goes on whatever the backups' database does. */

@@ -24,6 +24,7 @@ import { ChatHistoryRepository } from '../services/storage/chat-history.reposito
 import { CollectionRepository } from '../services/storage/collection.repository';
 import { FileRepository } from '../services/storage/file.repository';
 import type { RowUpdate } from '../services/storage/idb-bootstrap.service';
+import { AutoSyncNoticeService } from '../services/sync/auto-sync-notice.service';
 import { AutoSyncScheduler } from '../services/sync/auto-sync-scheduler.service';
 import type { BlobListEntry, BlobMeta, BlobReadResult, BlobStore } from '../services/sync/blob-store';
 import { BookBackupRepository, bookBackupKey } from '../services/sync/book-backup.repository';
@@ -365,7 +366,7 @@ export class SyncDevice {
     /** Starts the app again on what is stored, as the `old` build or the current one. */
     start(old = false): void {
         this.injector = createEnvironmentInjector([
-            SyncService, SyncConflictResolver, SyncBaselineStore, ResourceAdapterRegistry, SyncTombstoneTracker,
+            SyncService, AutoSyncNoticeService, SyncConflictResolver, SyncBaselineStore, ResourceAdapterRegistry, SyncTombstoneTracker,
             BookBackupService, BookCopyService, SessionService, SessionBookWriter, SnapshotService, CollectionService,
             { provide: SyncReconciler, useClass: old ? TimeOnlyReconciler : SyncReconciler },
             { provide: KVStore, useValue: this.kv },
@@ -393,6 +394,7 @@ export class SyncDevice {
         ], TestBed.inject(EnvironmentInjector));
     }
 
+    get app(): EnvironmentInjector { return this.injector; }
     get session(): SessionService { return this.injector.get(SessionService); }
     get sync(): SyncService { return this.injector.get(SyncService); }
     get pending(): SyncTombstoneTracker { return this.injector.get(SyncTombstoneTracker); }

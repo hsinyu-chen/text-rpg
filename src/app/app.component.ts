@@ -20,8 +20,9 @@ import { LoadingService } from './core/services/loading.service';
 import { LLMProviderInitService } from './core/services/llm-provider-init.service';
 import { SyncProviderInitService } from './core/services/sync/sync-provider-init.service';
 import { SyncService } from './core/services/sync/sync.service';
+import { AutoSyncNoticeService, type AutoSyncNotice } from './core/services/sync/auto-sync-notice.service';
 import { syncConflictText } from './core/services/sync/sync-conflict-text';
-import type { SyncConflict } from './core/services/sync/sync.types';
+import { syncErrorText } from './core/services/sync/sync-error-text';
 import { IdleService } from './core/services/idle.service';
 import { SpaceInvadersComponent } from './features/screensaver/space-invaders.component';
 import { CodeScreensaverComponent } from './features/screensaver/code-screensaver.component';
@@ -32,6 +33,7 @@ import { WakeLockService } from './core/services/wake-lock.service';
 import { BackgroundFetchService } from './core/services/background-fetch.service';
 import { BridgeService } from './core/services/dev/bridge.service';
 import { I18nService, TranslatePipe } from './core/i18n';
+import type { ParamsBag } from './core/i18n/ParamsBag';
 import { AgentPanelStateService } from './core/services/file-agent/agent-panel-state.service';
 import { DOCUMENT } from '@angular/common';
 import { EmbeddedAgentSlotService } from './shared/components/agent-console/embedded-agent-slot.service';
@@ -78,6 +80,7 @@ export class AppComponent {
   private providerInit = inject(LLMProviderInitService);
   private syncProviderInit = inject(SyncProviderInitService);
   private sync = inject(SyncService);
+  private autoSyncNotices = inject(AutoSyncNoticeService);
   idleService = inject(IdleService);
   // Eagerly construct so its effect() registers and holds a screen wake lock
   // during generation — prevents mobile screen-off from killing the API stream.
@@ -162,8 +165,8 @@ export class AppComponent {
     });
 
     effect(() => {
-      const conflicts = this.sync.autoSyncConflicts();
-      if (conflicts.length > 0) untracked(() => void this.tellConflicts(conflicts));
+      const notice = this.autoSyncNotices.notice();
+      if (notice) untracked(() => void this.tellAutoSync(notice));
     });
 
     // Embedded slot is always rendered (visibility is CSS-driven via
@@ -264,10 +267,11 @@ export class AppComponent {
   }
 
   /** Waits until no other message is open: a snack bar dismisses the one before it, which may be a prompt or the result of a sync by hand. */
-  private async tellConflicts(conflicts: readonly SyncConflict[]): Promise<void> {
+  private async tellAutoSync(notice: AutoSyncNotice): Promise<void> {
     while (this.snackBar._openedSnackBarRef) await firstValueFrom(this.snackBar._openedSnackBarRef.afterDismissed());
-    const text = syncConflictText(conflicts, this.session.currentBookId(), (key, params) => this.i18n.translate(key, params));
-    this.snackBar.open(text, this.i18n.translate('ui.CLOSE'), { duration: 0 });
+    const translate = (key: string, params?: ParamsBag) => this.i18n.translate(key, params);
+    const texts = [syncConflictText(notice.conflicts, this.session.currentBookId(), translate), syncErrorText(notice, translate)];
+    this.snackBar.open(texts.filter(text => text !== '').join(' '), this.i18n.translate('ui.CLOSE'), { duration: 0 });
   }
 
   private handleRemoteUpdate(bookId: string): void {

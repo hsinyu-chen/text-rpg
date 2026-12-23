@@ -8,6 +8,7 @@ import { KVStore } from '../kv/kv-store';
 import { OpenBookUse } from '../open-book-use.service';
 import { SessionService } from '../session.service';
 import { BookRepository } from '../storage/book.repository';
+import { AutoSyncNoticeService } from './auto-sync-notice.service';
 import { AutoSyncScheduler } from './auto-sync-scheduler.service';
 import { BookBackupService } from './book-backup.service';
 import { PromptCloudSyncService } from './prompt-cloud-sync.service';
@@ -22,6 +23,9 @@ import type { SyncBackend, SyncConflict, SyncDirection, SyncReport } from './syn
 const EMPTY_REPORT: SyncReport = { uploaded: 0, downloaded: 0, deleted: 0, errors: [], conflicts: [] };
 const CONFLICT: BookConflict = { id: 'b1', name: 'Act 1', local: 1, cloud: null };
 
+/** Lets every pending promise reaction run. */
+const flush = () => new Promise<void>(resolve => setTimeout(resolve));
+
 function reconciled(downloaded: string[], conflicts: BookConflict[] = []) {
     return { totals: { ...EMPTY_REPORT, conflicts: [] }, downloadedBookIds: new Set(downloaded), deletedBookIds: new Set(), conflicts };
 }
@@ -31,7 +35,7 @@ describe('SyncService and the current Book', () => {
         currentBookId: signal<string | null>('b1'), loadBook: vi.fn(async () => undefined), followStored: vi.fn<SessionService['followStored']>(async () => false),
         saveCurrentSessionToBook: vi.fn(async () => undefined),
     };
-    const books = { get: vi.fn(async (): Promise<{ lastActiveAt: number } | undefined> => ({ lastActiveAt: 7 })), list: vi.fn(async () => []) };
+    const books = { get: vi.fn(async (): Promise<{ name: string; lastActiveAt: number } | undefined> => ({ name: 'Act 1', lastActiveAt: 7 })), list: vi.fn(async () => []) };
     const reconciler = { reconcileAll: vi.fn(), forcePushAll: vi.fn(), forcePullAll: vi.fn() };
     const resolver = { resolve: vi.fn<SyncConflictResolver['resolve']>() };
     const backend = { id: 's3', authenticate: vi.fn(async () => undefined) };
@@ -43,6 +47,7 @@ describe('SyncService and the current Book', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         session.currentBookId.set('b1');
+        backend.id = 's3';
         activeDirection.mockReturnValue('two-way');
         for (const asked of [use.isRunning, use.isInUse]) asked.mockReturnValue(false);
         bookBackups.prune.mockResolvedValue(undefined);
@@ -61,7 +66,7 @@ describe('SyncService and the current Book', () => {
                 { provide: SnapshotService, useValue: { registerBackendResolver: vi.fn(), runRetentionInBackground: vi.fn() } },
                 {
                     provide: SyncBackendResolver,
-                    useValue: { getActiveBackend: vi.fn(async () => backend), activeBackendId: () => 's3' },
+                    useValue: { getActiveBackend: vi.fn(async () => backend), activeBackendId: () => backend.id },
                 },
                 {
                     provide: AutoSyncScheduler,
@@ -216,6 +221,8 @@ describe('SyncService and the current Book', () => {
         const left: SyncConflict = { bookId: 'b1', name: 'Act 1', outcome: 'left' };
         const kept: SyncConflict = { bookId: 'b1', name: 'Act 1', outcome: 'kept', copy: { id: 'c1', name: 'Act 1 (copy)' } };
 
+        const told = () => TestBed.inject(AutoSyncNoticeService).notice()?.conflicts;
+
         const settleAs = (...conflicts: SyncConflict[]) => {
             reconciler.reconcileAll.mockImplementation(async () => reconciled([], [CONFLICT]));
             resolver.resolve.mockImplementation(async (_backend, _direction, _conflicts, _baseline, report) => { report.conflicts.push(...conflicts); });
@@ -237,10 +244,10 @@ describe('SyncService and the current Book', () => {
             settleAs(kept);
 
             await expect(sync.syncAll()).resolves.toMatchObject({ conflicts: [kept] });
-            expect(sync.autoSyncConflicts()).toEqual([]);
+            expect(told()).toBeUndefined();
 
             await sync.bootSync();
-            expect(sync.autoSyncConflicts()).toEqual([kept]);
+            expect(told()).toEqual([kept]);
         });
 
         it('of an automatic sync that a manual one joins are only in its report', async () => {
@@ -251,25 +258,25 @@ describe('SyncService and the current Book', () => {
             await automatic;
 
             expect(reconciler.reconcileAll).toHaveBeenCalledOnce();
-            expect(sync.autoSyncConflicts()).toEqual([]);
+            expect(told()).toBeUndefined();
         });
 
         it('left by push-only syncs are told once by automatic ones and each time by a manual one', async () => {
             const other: SyncConflict = { ...left, bookId: 'b2' };
             settleAs(left);
             await sync.bootSync();
-            const told = sync.autoSyncConflicts();
-            expect(told).toEqual([left]);
+            const first = told();
+            expect(first).toEqual([left]);
 
             await sync.bootSync();
-            expect(sync.autoSyncConflicts()).toBe(told);
+            expect(told()).toBe(first);
 
             settleAs(left, other);
             await expect(sync.syncAll('push-only')).resolves.toMatchObject({ conflicts: [left, other] });
             await expect(sync.syncAll('push-only')).resolves.toMatchObject({ conflicts: [left, other] });
 
             await sync.bootSync();
-            expect(sync.autoSyncConflicts()).toEqual([other]);
+            expect(told()).toEqual([other]);
         });
 
         it('that kept a copy are told of every time', async () => {
@@ -277,5 +284,21 @@ describe('SyncService and the current Book', () => {
 
             for (let i = 0; i < 2; i++) await expect(sync.syncAll()).resolves.toMatchObject({ conflicts: [kept] });
         });
+    });
+
+    it('counts the failures of the automatic syncs of each source apart', async () => {
+        const errors: SyncReport['errors'] = [{ resource: 'book', id: 'b1', op: 'upload', message: 'full' }];
+        reconciler.reconcileAll.mockImplementation(async () => ({ ...reconciled([]), totals: { ...EMPTY_REPORT, errors } }));
+        const { notice } = TestBed.inject(AutoSyncNoticeService);
+        await sync.bootSync();
+
+        backend.id = 'file';
+        await sync.bootSync();
+        await flush();
+        expect(notice()).toBeNull();
+
+        await sync.bootSync();
+        await flush();
+        expect(notice()).toEqual({ conflicts: [], errors, names: ['Act 1'] });
     });
 });

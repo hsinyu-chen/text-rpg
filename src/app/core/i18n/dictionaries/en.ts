@@ -977,6 +977,12 @@ export const en: TranslationDict = {
             openIsCopy: 'The Book open now is the copy with this device\'s version.',
             left: 'Changed both on this device and elsewhere: {{names}}. Push only leaves both sides as they are; sync two-way to keep both versions.',
         },
+        repeatedErrors: {
+            named: 'Auto-sync keeps failing for {{names}}. This device and the cloud may differ. Reason: {{message}}',
+            more: 'Auto-sync keeps failing for {{count}} items, including {{names}}. This device and the cloud may differ. First reason: {{message}}',
+            unnamed: 'Auto-sync keeps failing for {{count}} item(s) this device has no name for. This device and the cloud may differ. First reason: {{message}}',
+            unlisted: 'Auto-sync cannot read the cloud\'s record of deletions, so some Books or Collections are not synced. Reason: {{message}}',
+        },
         autoSync: {
             label: 'Auto-sync in background',
             modeLabel: 'Auto-sync mode',

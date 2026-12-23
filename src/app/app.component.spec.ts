@@ -19,9 +19,10 @@ import { LLMProviderInitService } from './core/services/llm-provider-init.servic
 import { LoadingService } from './core/services/loading.service';
 import { MigrationService } from './core/services/migration.service';
 import { SessionService } from './core/services/session.service';
+import { AutoSyncNoticeService, type AutoSyncNotice } from './core/services/sync/auto-sync-notice.service';
 import { SyncProviderInitService } from './core/services/sync/sync-provider-init.service';
 import { SyncService } from './core/services/sync/sync.service';
-import type { SyncConflict } from './core/services/sync/sync.types';
+import type { SyncConflict, SyncError } from './core/services/sync/sync.types';
 import { WakeLockService } from './core/services/wake-lock.service';
 import { WINDOW } from './core/tokens/window.token';
 import { EmbeddedAgentSlotService } from './shared/components/agent-console/embedded-agent-slot.service';
@@ -73,7 +74,8 @@ async function create(opts: {
         currentBookId: signal<string | null>(opts.currentBookId === undefined ? 'b1' : opts.currentBookId),
     };
     const engine = { init: vi.fn(async () => undefined), startSession: step('startSession') };
-    const sync = { bootSync: step('bootSync'), remoteUpdateAvailable: signal<{ bookId: string; remoteModifiedAt: number } | null>(null), autoSyncConflicts: signal<readonly SyncConflict[]>([]) };
+    const sync = { bootSync: step('bootSync'), remoteUpdateAvailable: signal<{ bookId: string; remoteModifiedAt: number } | null>(null) };
+    const autoSync = { notice: signal<AutoSyncNotice | null>(null) };
     const status = signal(opts.status ?? 'idle');
     const state = { status, messages: signal<ChatMessage[]>(opts.messages ?? []) };
     const snackBar = { open: vi.fn(), _openedSnackBarRef: null as OpenSnackBar | null };
@@ -94,6 +96,7 @@ async function create(opts: {
             { provide: LLMProviderInitService, useValue: { initialize: vi.fn(async () => undefined) } },
             { provide: SyncProviderInitService, useValue: { initialize: vi.fn() } },
             { provide: SyncService, useValue: sync },
+            { provide: AutoSyncNoticeService, useValue: autoSync },
             { provide: IdleService, useValue: {} },
             { provide: WakeLockService, useValue: {} },
             { provide: BackgroundFetchService, useValue: { install: vi.fn() } },
@@ -107,7 +110,7 @@ async function create(opts: {
     await TestBed.compileComponents();
     const setStatus = vi.spyOn(status, 'set');
     TestBed.createComponent(AppComponent);
-    return { order, session, engine, sync, state, snackBar, setStatus };
+    return { order, session, engine, sync, autoSync, state, snackBar, setStatus };
 }
 
 describe('AppComponent startup', () => {
@@ -261,19 +264,29 @@ describe('AppComponent newer cloud version', () => {
     });
 });
 
-describe('AppComponent conflicts of an automatic sync', () => {
+describe('AppComponent what an automatic sync has to tell', () => {
     const kept: SyncConflict = { bookId: 'b1', name: 'Act 1', outcome: 'kept', copy: { id: 'c1', name: 'Act 1 (copy)' } };
     const KEPT = 'sync.conflicts.keptOne|Act 1|Act 1 (copy)';
+    const failed: SyncError = { resource: 'book', id: 'b2', op: 'upload', message: 'full' };
+    const ofConflicts = (...conflicts: SyncConflict[]): AutoSyncNotice => ({ conflicts, errors: [], names: [] });
 
-    it('are told of in a notice that stays until closed', async () => {
-        const shell = await create();
+    it.each<[string, string, AutoSyncNotice, string]>([
+        ['is a conflict, in a notice that stays until closed', 'b1', ofConflicts(kept), KEPT],
+        ['is a conflict, the open Book being the copy', 'c1', ofConflicts(kept), `${KEPT} sync.conflicts.openIsCopy`],
+        ['is a Book that keeps failing', 'b1', { conflicts: [], errors: [failed], names: ['Act 2'] }, 'sync.repeatedErrors.named|1|Act 2|full'],
+        [
+            'is both, in one notice with the conflict first', 'b1', { conflicts: [kept], errors: [failed], names: ['Act 2'] },
+            `${KEPT} sync.repeatedErrors.named|1|Act 2|full`,
+        ],
+    ])('%s', async (_what, currentBookId, notice, text) => {
+        const shell = await create({ currentBookId });
         await flush();
 
-        shell.sync.autoSyncConflicts.set([kept]);
+        shell.autoSync.notice.set(notice);
         TestBed.tick();
         await flush();
 
-        expect(shell.snackBar.open).toHaveBeenCalledExactlyOnceWith(KEPT, 'ui.CLOSE', { duration: 0 });
+        expect(shell.snackBar.open).toHaveBeenCalledExactlyOnceWith(text, 'ui.CLOSE', { duration: 0 });
     });
 
     describe('while another message is open', () => {
@@ -306,11 +319,11 @@ describe('AppComponent conflicts of an automatic sync', () => {
             await flush();
             shell.snackBar.open.mockImplementation(openSnackBar);
             shell.sync.remoteUpdateAvailable.set({ bookId: 'b1', remoteModifiedAt: 5 });
-            shell.sync.autoSyncConflicts.set([kept]);
+            shell.autoSync.notice.set(ofConflicts(kept));
             await settle();
         });
 
-        it('wait for the prompt of a newer version of the open Book to close', async () => {
+        it('waits for the prompt of a newer version of the open Book to close', async () => {
             expect(open()?.text).toBe('app.cloudNewerVersion');
 
             open()?.dismiss();
@@ -322,7 +335,7 @@ describe('AppComponent conflicts of an automatic sync', () => {
         it.each<[string, () => void, string]>([
             ['the result of a sync by hand', () => { shell.snackBar.open('result'); }, 'result'],
             ['a prompt of a still newer version', () => shell.sync.remoteUpdateAvailable.set({ bookId: 'b1', remoteModifiedAt: 6 }), 'app.cloudNewerVersion'],
-        ])('wait for %s that replaced the prompt too', async (_what, replace, text) => {
+        ])('waits for %s that replaced the prompt too', async (_what, replace, text) => {
             const prompt = open();
             replace();
             await settle();
@@ -335,8 +348,8 @@ describe('AppComponent conflicts of an automatic sync', () => {
             expect(open()?.text).toBe(KEPT);
         });
 
-        it('are told of one notice after the other', async () => {
-            shell.sync.autoSyncConflicts.set([{ bookId: 'b2', name: 'Act 2', outcome: 'kept', copy: { id: 'c2', name: 'Act 2 (copy)' } }]);
+        it('comes one notice after the other', async () => {
+            shell.autoSync.notice.set(ofConflicts({ bookId: 'b2', name: 'Act 2', outcome: 'kept', copy: { id: 'c2', name: 'Act 2 (copy)' } }));
             await settle();
 
             const texts = [];
