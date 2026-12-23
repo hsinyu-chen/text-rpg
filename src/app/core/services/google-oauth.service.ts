@@ -49,9 +49,8 @@ export class GoogleOAuthService {
     private isTauri = !!(window.__TAURI_INTERNALS__ || window.__TAURI__);
     private refreshTimer: ReturnType<typeof setTimeout> | null = null;
     // Memoizes an in-flight token acquisition so concurrent callers don't
-    // each spawn their own flow.login() / flow.refresh() — Web flow's
-    // singleton GIS callback would have one of them hang forever, and
-    // Tauri would open multiple browser tabs.
+    // each spawn their own flow.login() / flow.refresh(), which would open
+    // a sign-in window or browser tab for each.
     private inFlightAuth: Promise<string> | null = null;
 
     private get flow(): OAuthFlow {
@@ -116,14 +115,13 @@ export class GoogleOAuthService {
     }
 
     /**
-     * Persists the user-supplied web Client ID and rebuilds the token
-     * client. Old tokens are cleared because they were issued by the
+     * Persists the user-supplied web Client ID and signs in with it from
+     * then on. Old tokens are cleared because they were issued by the
      * previous client id and refreshing them would fail — better to force
      * a fresh interactive login on the next sync.
      *
-     * Clearing creds (empty input) tears down the GIS token client so
-     * subsequent calls don't accidentally reach Google with the previous
-     * client id.
+     * Clearing creds (empty input) tears down the web flow so subsequent
+     * calls don't accidentally reach Google with the previous client id.
      */
     saveOAuthClientId(clientId: string): void {
         const trimmed = clientId.trim();
@@ -233,8 +231,7 @@ export class GoogleOAuthService {
      * Coalesce concurrent auth attempts onto a single in-flight promise.
      * Without this, two parallel Drive 401s (or any concurrent
      * `getValidToken` callers) each spawn their own `flow.login()` /
-     * `flow.refresh()` — which Web GIS cannot serve (singleton callback)
-     * and Tauri shouldn't (multiple browser tabs).
+     * `flow.refresh()`, opening several sign-in windows or browser tabs.
      */
     private memoizeAuth(operation: () => Promise<string>): Promise<string> {
         if (this.inFlightAuth) return this.inFlightAuth;

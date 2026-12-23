@@ -1068,6 +1068,10 @@ export const en: TranslationDict = {
             webClientIdLabel: 'Web Client ID',
             oauthSavedSnackbar: 'OAuth Client ID saved. Sign in again to apply.',
             redirectCopiedSnackbar: 'Redirect URI copied.',
+            errWindowClosed: 'The Google sign-in window was closed before signing in.',
+            errWindowBlocked: 'The browser blocked the Google sign-in window. Allow pop-ups for this site and try again.',
+            errAccessDenied: 'This app was not given permission to sync with Google Drive.',
+            signInFailed: 'Could not sign in to Google: {{error}}',
         },
         s3: {
             endpointLabel: 'Endpoint',

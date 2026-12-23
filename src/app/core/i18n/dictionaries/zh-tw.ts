@@ -1068,6 +1068,10 @@ export const zhTW: TranslationDict = {
             webClientIdLabel: 'Web Client ID',
             oauthSavedSnackbar: 'OAuth Client ID 已儲存。請重新登入以套用。',
             redirectCopiedSnackbar: '已複製 Redirect URI。',
+            errWindowClosed: 'Google 登入視窗在登入完成前關閉了。',
+            errWindowBlocked: '瀏覽器擋下了 Google 登入視窗。請允許這個網站開啟彈出式視窗，再試一次。',
+            errAccessDenied: '沒有允許這個 App 用 Google Drive 同步。',
+            signInFailed: '沒辦法登入 Google：{{error}}',
         },
         s3: {
             endpointLabel: 'Endpoint',

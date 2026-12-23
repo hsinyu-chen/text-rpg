@@ -1,5 +1,6 @@
 import { Injectable, inject } from '@angular/core';
 import { DOCUMENT } from '@angular/common';
+import { I18nService } from '../../i18n/i18n.service';
 import { OAuthTokenStore } from '../oauth-token-store';
 import { OAuthFlow, OAuthFlowResult, RefreshErrorClass, OAUTH_SCOPE } from './oauth-flow';
 
@@ -16,11 +17,11 @@ interface TokenClientConfig {
     client_id: string;
     scope: string;
     callback: (response: TokenResponse) => void;
-    error_callback?: (error: { type: string; message: string }) => void;
+    /** Google's window closed or never opened: `callback` is not called then. */
+    error_callback: (error: { type: string; message?: string }) => void;
 }
 
 interface TokenClient {
-    callback: (response: TokenResponse) => void;
     requestAccessToken: (overrideConfig?: { prompt?: string; hint?: string }) => void;
 }
 
@@ -38,9 +39,25 @@ interface Google {
 
 declare const google: Google | undefined;
 
+/** Google's window ended without a token. `message` is ready to show; `code` is Google's own name for the reason. */
+class WebGisSignInError extends Error {
+    override readonly name = 'WebGisSignInError';
+
+    constructor(message: string, readonly code: string) {
+        super(message);
+    }
+}
+
+/** What Google calls the failures the user caused or can do something about, and what to tell them. */
+const FAILURE_KEYS: Readonly<Record<string, string>> = {
+    popup_closed: 'sync.gdrive.errWindowClosed',
+    popup_failed_to_open: 'sync.gdrive.errWindowBlocked',
+    access_denied: 'sync.gdrive.errAccessDenied',
+};
+
 /**
  * Google Identity Services (GIS) popup flow for browser builds. Owns
- * the GIS script <script> element and the token client lifecycle.
+ * the GIS script <script> element.
  *
  * GIS popups never issue a refresh token, so {@link refresh} is
  * implemented as a silent re-login attempt with the saved email as
@@ -53,8 +70,8 @@ export class WebGisFlow implements OAuthFlow {
 
     private readonly doc = inject(DOCUMENT);
     private readonly tokenStore = inject(OAuthTokenStore);
+    private readonly i18n = inject(I18nService);
 
-    private tokenClient: TokenClient | null = null;
     private currentClientId = '';
 
     // Tracks whether the GIS script has been requested so we don't append a
@@ -63,24 +80,15 @@ export class WebGisFlow implements OAuthFlow {
     private gisScriptLoading = false;
     private gisScript: HTMLScriptElement | null = null;
 
-    /**
-     * Loads the GIS script (if not already) and (re)initialises the token
-     * client with the given client id. Idempotent: safe to call repeatedly;
-     * `initTokenClient` overwrites the previous instance.
-     */
+    /** Sets the client id to sign in with and loads the GIS script if it is not there yet; safe to call repeatedly. */
     init(clientId: string): void {
         this.currentClientId = clientId;
-        if (typeof google === 'undefined') {
-            this.loadScripts();
-            return;
-        }
-        this.initTokenClient();
+        if (typeof google === 'undefined') this.loadScript();
     }
 
-    /** Drops the token client; subsequent {@link login}/{@link refresh}
+    /** Drops the client id; subsequent {@link login}/{@link refresh}
      *  calls will fail until {@link init} is called again. */
     teardown(): void {
-        this.tokenClient = null;
         this.currentClientId = '';
     }
 
@@ -93,29 +101,18 @@ export class WebGisFlow implements OAuthFlow {
     }
 
     classifyError(error: unknown): RefreshErrorClass {
-        // GIS callback delivers a TokenResponse-shaped object whose `.error`
-        // field carries the rejection reason. Web has no refresh-token grant,
-        // so there's no `invalid` category — just declined or transient.
-        if (!error || typeof error !== 'object') return 'transient';
-        const gisError = (error as { error?: string }).error;
-        if (gisError === 'popup_closed_by_user' || gisError === 'access_denied') {
-            return 'declined';
-        }
-        return 'transient';
+        // Web has no refresh-token grant, so there's no `invalid` category.
+        const declined = error instanceof WebGisSignInError && (error.code === 'popup_closed' || error.code === 'access_denied');
+        return declined ? 'declined' : 'transient';
     }
 
-    private loadScripts(): void {
-        if (this.gisScriptLoading) {
-            // Script already requested; if it's done loading, just (re)init.
-            if (typeof google !== 'undefined') this.initTokenClient();
-            return;
-        }
+    private loadScript(): void {
+        if (this.gisScriptLoading) return;
         this.gisScriptLoading = true;
         const script = this.doc.createElement('script');
         script.src = 'https://accounts.google.com/gsi/client';
         script.async = true;
         script.defer = true;
-        script.onload = () => this.initTokenClient();
         // If the script fails to load (ad blocker, offline, corp network
         // blocking accounts.google.com), reset the flag and detach the
         // failed tag so a later init() can append a fresh one instead of
@@ -130,44 +127,28 @@ export class WebGisFlow implements OAuthFlow {
         this.doc.body.appendChild(script);
     }
 
-    private initTokenClient(): void {
-        if (typeof google === 'undefined') return;
-        if (!this.currentClientId) return;
-
-        this.tokenClient = google.accounts.oauth2.initTokenClient({
-            client_id: this.currentClientId,
-            scope: OAUTH_SCOPE,
-            // Per-call callback set in requestToken; this default exists
-            // only so initTokenClient's required field is satisfied.
-            callback: () => { /* overridden per-call */ },
-        });
-    }
-
     private requestToken(forceInteractive: boolean): Promise<OAuthFlowResult> {
         return new Promise((resolve, reject) => {
-            if (!this.tokenClient) {
-                this.initTokenClient();
-                if (!this.tokenClient) {
-                    reject(new Error('Google Sign-In not initialized'));
-                    return;
-                }
+            if (typeof google === 'undefined' || !this.currentClientId) {
+                reject(new Error('Google Sign-In not initialized'));
+                return;
             }
 
-            this.tokenClient.callback = (resp: TokenResponse) => {
-                if (resp.error) {
-                    if (!forceInteractive && (resp.error === 'interaction_required' || resp.error === 'login_required')) {
+            const client = google.accounts.oauth2.initTokenClient({
+                client_id: this.currentClientId,
+                scope: OAUTH_SCOPE,
+                callback: resp => {
+                    if (!resp.error) {
+                        resolve({ accessToken: resp.access_token, expiresInSeconds: resp.expires_in });
+                    } else if (!forceInteractive && (resp.error === 'interaction_required' || resp.error === 'login_required')) {
                         console.warn('[WebGisFlow] Silent login failed, triggering interactive mode...');
                         this.requestToken(true).then(resolve).catch(reject);
-                        return;
+                    } else {
+                        reject(this.failure(resp.error, resp.error_description));
                     }
-                    reject(resp);
-                } else {
-                    resolve({
-                        accessToken: resp.access_token,
-                        expiresInSeconds: resp.expires_in,
-                    });
-                }
-            };
+                },
+                error_callback: ({ type, message }) => reject(this.failure(type, message)),
+            });
 
             const savedEmail = this.tokenStore.getUserEmail();
             const config: { prompt?: string; hint?: string } = {};
@@ -180,7 +161,12 @@ export class WebGisFlow implements OAuthFlow {
             }
 
             console.log('[WebGisFlow] Requesting Web Token. Config:', config);
-            this.tokenClient.requestAccessToken(config);
+            client.requestAccessToken(config);
         });
+    }
+
+    private failure(code: string, description?: string): WebGisSignInError {
+        const key = FAILURE_KEYS[code];
+        return new WebGisSignInError(key ? this.i18n.translate(key) : description || code, code);
     }
 }

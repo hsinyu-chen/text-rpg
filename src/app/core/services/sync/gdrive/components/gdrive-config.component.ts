@@ -49,6 +49,8 @@ export class GDriveConfigComponent {
             await this.oauth.login();
         } catch (e) {
             console.error('[GDriveConfig] Sign-in failed', e);
+            const error = (e as { message?: string })?.message || this.i18n.translate('sync.common.unknownError');
+            this.snackBar.open(this.i18n.translate('sync.gdrive.signInFailed', { error }), this.i18n.translate('ui.CLOSE'), { duration: 5000 });
         }
     }
 
