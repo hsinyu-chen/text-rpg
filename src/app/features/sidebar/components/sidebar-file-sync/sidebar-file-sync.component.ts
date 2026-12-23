@@ -1,4 +1,4 @@
-import { Component, inject } from '@angular/core';
+import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
 import { MatDialog } from '@angular/material/dialog';
 import { MatSnackBar } from '@angular/material/snack-bar';
 import { CORE_MAT } from '@app/shared/material/material-groups';
@@ -6,10 +6,10 @@ import { FULLSCREEN_DIALOG_CONFIG } from '@app/shared/material/dialog-presets';
 
 import { GameStateService } from '@app/core/services/game-state.service';
 import { SessionService } from '@app/core/services/session.service';
-import { FileSystemService } from '@app/core/services/file-system.service';
+import { FileSystemService, StoryFileUnreadableError, type ComparedFile } from '@app/core/services/file-system.service';
 import { DialogService } from '@app/core/services/dialog.service';
 import { LoadingService } from '@app/core/services/loading.service';
-import { SyncDialogComponent, SyncItem, SyncDialogData } from '@app/shared/components/sync-dialog/sync-dialog.component';
+import { SyncDialogComponent, type SyncDialogData } from '@app/shared/components/sync-dialog/sync-dialog.component';
 import { I18nService, TranslatePipe } from '@app/core/i18n';
 import { AppAgentHintDirective } from '@app/core/services/agent-hints/agent-hints.directive';
 
@@ -18,7 +18,8 @@ import { AppAgentHintDirective } from '@app/core/services/agent-hints/agent-hint
     standalone: true,
     imports: [...CORE_MAT, TranslatePipe, AppAgentHintDirective],
     templateUrl: './sidebar-file-sync.component.html',
-    styleUrl: './sidebar-file-sync.component.scss'
+    styleUrl: './sidebar-file-sync.component.scss',
+    changeDetection: ChangeDetectionStrategy.OnPush
 })
 export class SidebarFileSyncComponent {
     state = inject(GameStateService);
@@ -75,42 +76,34 @@ export class SidebarFileSyncComponent {
         }
     }
 
+    /** Compares the open Book's files with the picked folder's and opens the dialog on them; a comparison that fails, or finds no difference, only says so. */
     async syncToDisk() {
-        try {
-            if (!this.fileSystem.hasHandle()) {
-                await this.loadFolder();
-                if (!this.fileSystem.hasHandle()) return;
-            }
-
-            const handle = this.fileSystem.directoryHandle()!;
-            const diffs = await this.fileSystem.compareWithDisk(this.state.loadedFiles(), handle);
-
-            const hasDifferences = diffs.some(i => i.status !== 'identical');
-            if (!hasDifferences) {
-                await this.dialog.alert(this.t('alreadyInSync'));
-                return;
-            }
-
-            const items: SyncItem[] = diffs.map(d => ({
-                name: d.name,
-                localContent: d.bookContent,
-                remoteContent: d.diskContent,
-                status: d.status,
-                selected: d.status !== 'identical'
-            }));
-
-            const dialogData: SyncDialogData = {
-                items,
-                diskHandle: handle
-            };
-
-            this.matDialog.open(SyncDialogComponent, {
-                ...FULLSCREEN_DIALOG_CONFIG,
-                disableClose: true,
-                data: dialogData
-            });
-        } catch (err) {
-            console.error('Sync failed', err);
+        if (!this.fileSystem.hasHandle()) {
+            await this.loadFolder();
+            if (!this.fileSystem.hasHandle()) return;
         }
+
+        const folder = this.fileSystem.directoryHandle()!;
+        const session = this.session.mark();
+        let files: ComparedFile[];
+        try {
+            files = await this.fileSystem.compareWithDisk(this.state.loadedFiles(), folder);
+        } catch (err) {
+            console.error('Comparing with the folder failed', err);
+            await this.dialog.alert(err instanceof StoryFileUnreadableError
+                ? this.t('compareFileUnreadable', { name: err.filename })
+                : this.t('compareFolderUnreadable'));
+            return;
+        }
+
+        if (files.every(file => file.book === file.folder)) {
+            await this.dialog.alert(this.t('alreadyInSync'));
+            return;
+        }
+        this.matDialog.open<SyncDialogComponent, SyncDialogData>(SyncDialogComponent, {
+            ...FULLSCREEN_DIALOG_CONFIG,
+            disableClose: true,
+            data: { files, folder, session },
+        });
     }
 }

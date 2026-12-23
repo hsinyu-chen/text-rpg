@@ -3,7 +3,7 @@ import { TestBed } from '@angular/core/testing';
 import { HttpClient } from '@angular/common/http';
 import { LOCALES } from '../constants/locales';
 import { fakeFolder, type FakeFolder } from '../testing/fake-folder';
-import { FileSystemService, FolderRefusedError, type FolderRefusal } from './file-system.service';
+import { FileSystemService, FolderRefusedError, StoryFileUnreadableError, type FolderRefusal } from './file-system.service';
 import { FileRepository } from './storage/file.repository';
 
 const ZH = LOCALES['Traditional Chinese'];
@@ -11,6 +11,7 @@ const EN = LOCALES['English'];
 const ZH_BASIC = ZH.coreFilenames.BASIC_SETTINGS;
 const EN_BASIC = EN.coreFilenames.BASIC_SETTINGS;
 const ZH_MAGIC = ZH.coreFilenames.MAGIC;
+const ZH_MAGIC_LEGACY = '7.魔法.md';
 const BOM = String.fromCharCode(0xfeff);
 
 function deferred<T>() {
@@ -81,23 +82,12 @@ describe('FileSystemService loading the picked folder', () => {
 
     it('refuses as unreadable a folder that goes away after some of its files were read, leaving file_store alone and dropping it', async () => {
         const folder = fakeFolder({ [ZH_BASIC]: '世界', [EN_BASIC]: 'world' });
-        const getFileHandle = folder.handle.getFileHandle.bind(folder.handle);
-        let readOne = false;
-        vi.spyOn(folder.handle, 'getFileHandle').mockImplementation(async (name: string) => {
-            if (readOne) {
-                folder.files.clear();
-                folder.listError = new DOMException('gone', 'NotFoundError');
-            }
-            const file = await getFileHandle(name);
-            readOne = true;
-            return file;
-        });
+        folder.goneAfterReading = ZH_BASIC;
         pick(folder);
         vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 
         await expect(refusal()).resolves.toBe('unreadable');
 
-        expect(readOne).toBe(true);
         expectStoreUntouched();
         expect(fileSystem.directoryHandle()).toBeNull();
     });
@@ -147,38 +137,101 @@ describe('FileSystemService loading the picked folder', () => {
     });
 
     it('reads a file the folder holds only under its legacy name, storing it under the current one', async () => {
-        pick(fakeFolder({ '7.魔法.md': '魔法' }));
-        vi.spyOn(console, 'log').mockImplementation(() => undefined);
+        pick(fakeFolder({ [ZH_MAGIC_LEGACY]: '魔法' }));
 
         await expect(fileSystem.syncDiskToDb()).resolves.toBeUndefined();
 
         expect(stored).toEqual(new Map([[ZH_MAGIC, '魔法']]));
     });
 
-    it('rejects with the read\'s error, leaving file_store alone, when reading a known file fails', async () => {
-        const folder = fakeFolder({ [ZH_BASIC]: '世界', [EN_BASIC]: 'world' });
+    it.each<[string, string, (folder: FakeFolder) => Promise<unknown>]>([
+        ['a load', EN_BASIC, () => fileSystem.syncDiskToDb()],
+        ['a comparison', EN_BASIC, folder => fileSystem.compareWithDisk(new Map([[EN_BASIC, 'world']]), folder.handle)],
+        ['a comparison', ZH_MAGIC_LEGACY, folder => fileSystem.compareWithDisk(new Map([[ZH_MAGIC, '魔法']]), folder.handle)],
+    ])('rejects %s when %s cannot be read, naming it, leaving file_store alone and keeping the picked folder', async (_case, filename, read) => {
+        const folder = fakeFolder({ [ZH_BASIC]: '世界', [filename]: 'x' });
         const failure = new DOMException('busy', 'NotReadableError');
-        folder.readErrors.set(EN_BASIC, failure);
+        folder.readErrors.set(filename, failure);
         pick(folder);
 
-        await expect(fileSystem.syncDiskToDb()).rejects.toBe(failure);
+        const error = await read(folder).catch((e: unknown) => e);
 
+        expect(error).toBeInstanceOf(StoryFileUnreadableError);
+        expect(error).toMatchObject({ filename, cause: failure });
         expectStoreUntouched();
         expect(fileSystem.directoryHandle()).toBe(folder.handle);
     });
 
-    it('compares the folder with the files it is given', async () => {
-        const [same, changed, inBook, emptied] = [ZH_BASIC, ZH.coreFilenames.STORY_OUTLINE, ZH.coreFilenames.WORLD_FACTIONS, ZH_MAGIC];
-        const folder = fakeFolder({ [same]: 'S', [changed]: 'edited', [emptied]: 'M', [EN_BASIC]: 'D', 'notes.txt': 'N' });
+    describe('comparing it with the files of a Book', () => {
+        /** What `folder` and a Book holding `book` compare as, by name. */
+        async function compare(book: Record<string, string>, folder: Record<string, string>) {
+            const compared = await fileSystem.compareWithDisk(new Map(Object.entries(book)), fakeFolder(folder).handle);
+            return Object.fromEntries(compared.map(({ name, ...sides }) => [name, sides]));
+        }
 
-        const compared = await fileSystem.compareWithDisk(new Map([[same, 'S'], [changed, 'C'], [inBook, 'B'], [emptied, '']]), folder.handle);
+        it('gives the text of each side, null on the one without the file, and leaves out the files neither has or nobody knows', async () => {
+            const [both, inBook, inFolder] = [ZH_BASIC, ZH.coreFilenames.WORLD_FACTIONS, EN_BASIC];
 
-        expect(new Map(compared.map(({ name, ...rest }) => [name, rest]))).toEqual(new Map([
-            [same, { bookContent: 'S', diskContent: 'S', status: 'identical' }],
-            [changed, { bookContent: 'C', diskContent: 'edited', status: 'changed' }],
-            [emptied, { bookContent: '', diskContent: 'M', status: 'changed' }],
-            [inBook, { bookContent: 'B', diskContent: '', status: 'new_in_db' }],
-            [EN_BASIC, { bookContent: '', diskContent: 'D', status: 'new_on_disk' }],
-        ]));
+            expect(await compare({ [both]: 'C', [inBook]: 'B', 'mine.md': 'M' }, { [both]: 'edited', [inFolder]: 'D', 'notes.txt': 'N' })).toEqual({
+                [both]: { book: 'C', folder: 'edited' },
+                [inBook]: { book: 'B', folder: null },
+                [inFolder]: { book: null, folder: 'D' },
+            });
+        });
+
+        it('tells a blank file from a missing one', async () => {
+            expect(await compare({ [ZH_BASIC]: '' }, { [EN_BASIC]: '' })).toEqual({ [ZH_BASIC]: { book: '', folder: null }, [EN_BASIC]: { book: null, folder: '' } });
+        });
+
+        it('takes a byte order mark and CRLF line ends off both sides', async () => {
+            const windows = `${BOM}a\r\nb`;
+            expect(await compare({ [ZH_BASIC]: windows, [EN_BASIC]: 'a\nb' }, { [ZH_BASIC]: 'a\nb', [EN_BASIC]: windows })).toEqual({
+                [ZH_BASIC]: { book: 'a\nb', folder: 'a\nb' },
+                [EN_BASIC]: { book: 'a\nb', folder: 'a\nb' },
+            });
+        });
+
+        it('finds a file the folder holds under its legacy name, and goes by the current one once both are there', async () => {
+            const book = { [ZH_MAGIC]: '新' };
+            expect(await compare(book, { [ZH_MAGIC_LEGACY]: '舊' })).toEqual({ [ZH_MAGIC]: { book: '新', folder: '舊' } });
+            expect(await compare(book, { [ZH_MAGIC_LEGACY]: '舊', [ZH_MAGIC]: '新' })).toEqual({ [ZH_MAGIC]: { book: '新', folder: '新' } });
+        });
+
+        it('compares an empty folder, so that a Book can be written into it', async () => {
+            expect(await compare({ [ZH_BASIC]: '世界' }, {})).toEqual({ [ZH_BASIC]: { book: '世界', folder: null } });
+        });
+
+        it.each<[string, (folder: FakeFolder) => void]>([
+            ['cannot be listed', folder => { folder.listError = new DOMException('gone', 'NotFoundError'); }],
+            ['is moved away half way', folder => { folder.goneAfterReading = ZH_BASIC; }],
+        ])('refuses a folder that %s, dropping it, instead of taking its files for missing', async (_case, arrange) => {
+            const folder = fakeFolder({ [ZH_BASIC]: '世界', [EN_BASIC]: 'world' });
+            arrange(folder);
+            pick(folder);
+            vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+            await expect(fileSystem.compareWithDisk(new Map([[ZH_BASIC, '世界'], [EN_BASIC, 'world']]), folder.handle)).rejects.toMatchObject({ reason: 'unreadable' });
+
+            expect(fileSystem.directoryHandle()).toBeNull();
+        });
+    });
+
+    describe('writing a file into it', () => {
+        it('writes the text over the file, or into a new one, leaving one under its legacy name alone', async () => {
+            const folder = fakeFolder({ [ZH_BASIC]: '世界', [ZH_MAGIC_LEGACY]: '舊' });
+            await fileSystem.writeToDiskHandle(folder.handle, ZH_BASIC, '新世界\n');
+            await fileSystem.writeToDiskHandle(folder.handle, ZH_MAGIC, '新');
+            expect([...folder.files]).toEqual([[ZH_BASIC, '新世界\n'], [ZH_MAGIC_LEGACY, '舊'], [ZH_MAGIC, '新']]);
+        });
+
+        it('leaves the folder as it was when the write fails half way', async () => {
+            const folder = fakeFolder({ [ZH_BASIC]: '世界' });
+            const full = new DOMException('disk full', 'QuotaExceededError');
+            for (const name of [ZH_BASIC, EN_BASIC]) {
+                folder.writeErrors.set(name, full);
+                await expect(fileSystem.writeToDiskHandle(folder.handle, name, 'x')).rejects.toBe(full);
+            }
+            expect([...folder.files]).toEqual([[ZH_BASIC, '世界']]);
+        });
     });
 });

@@ -594,6 +594,33 @@ describe('SessionService', () => {
                 ]);
             });
 
+            it('writes and saves what a change makes of a file as it is once the queue reaches it, or of one not loaded', async () => {
+                state.loadedFiles.set(new Map([['notes.md', 'old']]));
+                sessionFile.writeSingleFile.mockImplementationOnce(async (name: string, content: string) => state.loadedFiles.set(new Map([[name, content]])));
+
+                const update = service.updateSingleFile('notes.md', 'x');
+                const edit = service.editSingleFile('notes.md', content => `${content}y`, service.mark());
+                const add = service.editSingleFile('new.md', content => String(content), service.mark());
+
+                expect([await edit, await add, await update]).toEqual([true, true, undefined]);
+                expect(sessionFile.writeSingleFile.mock.calls).toEqual([['notes.md', 'x'], ['notes.md', 'xy'], ['new.md', 'undefined']]);
+                expect(writer.write).toHaveBeenCalledTimes(3);
+            });
+
+            it('writes nothing when the change of a file gives null, throws, or is for a session no longer current', async () => {
+                const session = service.mark();
+                const change = vi.fn(() => 'x');
+
+                expect(await service.editSingleFile('notes.md', () => null, session)).toBe(false);
+                await expect(service.editSingleFile('notes.md', () => { throw new Error('changed'); }, session)).rejects.toThrow('changed');
+                await service.loadBook('next', false);
+                await expect(service.editSingleFile('notes.md', change, session)).rejects.toThrow('ui.FILE_WRITE_SESSION_CHANGED');
+
+                expect(change).not.toHaveBeenCalled();
+                expect(sessionFile.writeSingleFile).not.toHaveBeenCalled();
+                expect(writer.write).not.toHaveBeenCalled();
+            });
+
             it('writes a save queued behind a kept copy, into the copy', async () => {
                 vi.spyOn(Date, 'now').mockReturnValue(900);
                 vi.spyOn(console, 'warn').mockImplementation(() => undefined);

@@ -7,50 +7,55 @@
         {{ 'dialog.syncDescription' | translate }}
     </div>
 
-    @if (syncItems().length > 0) {
     <div class="sync-container">
         <!-- Tab headers only -->
         <mat-tab-group class="sync-tabs" (selectedTabChange)="onTabChange($event)">
-            @for (item of syncItems(); track item.name) {
+            @for (item of items; track item.name) {
             <mat-tab>
                 <ng-template mat-tab-label>
-                    <span [class.changed-tab]="item.status !== 'identical'">{{ item.name }}</span>
+                    <!-- One inline box, so that the icons sit on the line of the name -->
+                    <span>
+                        <span [class.changed-tab]="item.book !== item.folder">{{ item.name }}</span>
+                        @if (item.writes()) {
+                        @if (item.toFolder()) {
+                        <mat-icon class="direction-icon" aria-hidden="false" [attr.aria-label]="'dialog.syncIconFolder' | translate">folder</mat-icon>
+                        }
+                        @if (item.toBook()) {
+                        <mat-icon class="direction-icon" aria-hidden="false" [attr.aria-label]="'dialog.syncIconBook' | translate">menu_book</mat-icon>
+                        }
+                        }
+                    </span>
                 </ng-template>
             </mat-tab>
             }
         </mat-tab-group>
 
-        <!-- Diff header for current item -->
-        @if (currentItem()) {
+        @let item = currentItem();
         <div class="diff-header">
-            <mat-checkbox [(ngModel)]="currentItem().selected">
-                {{ 'dialog.syncItem' | translate: { name: currentItem().name } }}
+            <mat-checkbox [checked]="item.writes()" [disabled]="isSyncing() || !(item.toFolder() || item.toBook())"
+                (change)="item.selected.set($event.checked)">
+                {{ directionKey(item) | translate: { name: item.name } }}
             </mat-checkbox>
-            <span class="status-tag" [class]="currentItem().status">{{ currentItem().status }}</span>
+            <span class="status-tag" [class]="stateOf(item)">{{ stateKeys[stateOf(item)] | translate }}</span>
         </div>
-        }
 
-        @if (currentItem()) {
-        <app-monaco-editor [isDiff]="true" [originalValue]="currentItem().remoteContent || ''"
-            [(ngModel)]="currentItem().localContent" language="markdown" [options]="editorOptions()"
+        <app-monaco-editor [isDiff]="true" [originalValue]="item.folder ?? ''"
+            [ngModel]="item.text()" (ngModelChange)="onEdit(item, $event)" language="markdown" [options]="editorOptions()"
             style="height: calc(90vh - 220px); width: 100%; display: block;">
         </app-monaco-editor>
-        }
     </div>
-    } @else {
-    <div class="no-changes">{{ 'dialog.noChanges' | translate }}</div>
-    }
 
     @if (isSyncing()) {
-    <div class="loading-overlay">
-        <mat-progress-spinner mode="indeterminate" diameter="48"></mat-progress-spinner>
-        <span>{{ 'dialog.syncingDisk' | translate }}</span>
+    <div class="loading-overlay" role="status">
+        <mat-progress-spinner mode="indeterminate" diameter="48" [attr.aria-label]="'dialog.syncing' | translate"></mat-progress-spinner>
+        <span>{{ 'dialog.syncing' | translate }}</span>
     </div>
     }
 </mat-dialog-content>
 <mat-dialog-actions align="end">
+    <span class="summary" aria-live="polite">{{ summary() }}</span>
     <button mat-button (click)="onCancel()" [disabled]="isSyncing()">{{ 'dialog.cancel' | translate }}</button>
-    <button mat-flat-button color="primary" (click)="onConfirm()" [disabled]="!hasSelected() || isSyncing()">
+    <button mat-flat-button color="primary" (click)="onConfirm()" [disabled]="toWrite().length === 0 || isSyncing()">
         @if (isSyncing()) {
         {{ 'dialog.syncing' | translate }}
         } @else {

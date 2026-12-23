@@ -6,7 +6,7 @@ import { FileRepository } from './storage/file.repository';
 import { LOCALES } from '../constants/locales';
 import { FILENAME_MIGRATIONS } from '../constants/migrations';
 import { normalizeText } from '../utils/normalize-text.util';
-import { readFileText } from './sync/fsa-utils';
+import { isNotFound, readFileText } from './sync/fsa-utils';
 
 /** Why a folder load was refused: the folder cannot be listed, or it holds no story file. */
 export type FolderRefusal = 'unreadable' | 'noStoryFiles';
@@ -17,6 +17,26 @@ export class FolderRefusedError extends Error {
         super(`The folder was refused: ${reason}`);
         this.name = 'FolderRefusedError';
     }
+}
+
+/** A story file the folder has but that could not be read: locked by another program, or not allowed. */
+export class StoryFileUnreadableError extends Error {
+    constructor(readonly filename: string, cause: unknown) {
+        super(`Reading ${filename} failed: ${String(cause)}`, { cause });
+        this.name = 'StoryFileUnreadableError';
+    }
+}
+
+/** The normalized text of a story file in the Book and in the folder; null on a side without the file. */
+export interface ComparedFile {
+    readonly name: string;
+    readonly book: string | null;
+    readonly folder: string | null;
+}
+
+/** The text of a file of a Book, undefined when it has none of that name, as a {@link ComparedFile} holds it. */
+export function comparedBookText(text: string | undefined): string | null {
+    return text === undefined ? null : normalizeText(text);
 }
 
 @Injectable({
@@ -45,35 +65,39 @@ export class FileSystemService {
         }
     }
 
+    /** The story files of every locale, by name. */
+    private knownStoryFiles(): Set<string> {
+        return new Set(Object.values(LOCALES).flatMap(locale => Object.values(locale.coreFilenames)));
+    }
+
     /**
      * Replaces `file_store` with the known story files the picked folder holds, once every one of them is read;
-     * a known file the folder lacks is left out. Rejects, writing nothing, with a {@link FolderRefusedError} when
-     * no folder is picked, when the folder cannot be listed before or after its files are read (dropping it while
-     * it is still the picked folder), or when it holds no story file, and with the read's error when reading a
-     * file fails.
+     * a known file the folder lacks is left out. Rejects, writing nothing, as {@link readStoryFiles} does, and
+     * with a {@link FolderRefusedError} when no folder is picked or it holds no story file.
      */
     async syncDiskToDb(): Promise<void> {
         const dir = this.directoryHandle();
         if (!dir) throw new FolderRefusedError('unreadable');
+        const read = await this.readStoryFiles(dir);
+        if (read.size === 0) throw new FolderRefusedError('noStoryFiles');
+        await this.files.replaceAll(read);
+    }
+
+    /**
+     * The known story files `dir` holds, by name. Rejects with a {@link FolderRefusedError} when the folder cannot be
+     * listed before or after the reads, dropping it while it is still the picked folder, and with a
+     * {@link StoryFileUnreadableError} when reading a file fails.
+     */
+    private async readStoryFiles(dir: FileSystemDirectoryHandle): Promise<Map<string, string>> {
         await this.ensureListable(dir);
-
-        // Aggregate known story files from all locales
-        const storyFiles = new Set<string>();
-        Object.values(LOCALES).forEach(locale => {
-            Object.values(locale.coreFilenames).forEach(filename => {
-                storyFiles.add(filename);
-            });
-        });
-
         const read = new Map<string, string>();
-        for (const filename of storyFiles) {
+        for (const filename of this.knownStoryFiles()) {
             const text = await this.readStoryFile(dir, filename);
-            if (text !== null) read.set(filename, normalizeText(text));
+            if (text !== null) read.set(filename, text);
         }
         // A folder moved away part-way reads as lacking every file after that point, so it must still list.
         await this.ensureListable(dir);
-        if (read.size === 0) throw new FolderRefusedError('noStoryFiles');
-        await this.files.replaceAll(read);
+        return read;
     }
 
     /** Refuses `dir` as unreadable when listing it fails, dropping it while it is still the picked folder. */
@@ -87,37 +111,26 @@ export class FileSystemService {
         }
     }
 
-    /** `filename`'s text in `dir`, read under its legacy name when only that one is there; `null` when neither is. */
-    private async readStoryFile(dir: FileSystemDirectoryHandle, filename: string): Promise<string | null> {
-        const text = await readFileText(dir, filename);
+    /**
+     * `filename`'s normalized text in `dir`, read under its legacy name when only that one is there; null when neither
+     * is. Rejects with a {@link StoryFileUnreadableError}, naming the file as the folder does, when reading it fails.
+     */
+    async readStoryFile(dir: FileSystemDirectoryHandle, filename: string): Promise<string | null> {
+        const text = await this.readNormalized(dir, filename);
         if (text !== null) return text;
         // //MIGRATION CODE START - Try new filename first, fallback to legacy
         const legacyName = Object.entries(FILENAME_MIGRATIONS)
             .find(([, newName]) => newName === filename)?.[0];
-        if (!legacyName) return null;
-        const legacy = await readFileText(dir, legacyName);
-        if (legacy !== null) console.log(`[Migration] Found legacy file: ${legacyName} → saving as ${filename}`);
-        return legacy;
+        return legacyName ? this.readNormalized(dir, legacyName) : null;
         // //MIGRATION CODE END
     }
 
-
-
-    /**
-     * Reads the text content of a file within a directory handle.
-     * @param handle The directory handle.
-     * @param filename The name of the file to read.
-     * @returns The file content as a string.
-     */
-    async readFromDiskHandle(handle: FileSystemDirectoryHandle, filename: string): Promise<string> {
+    private async readNormalized(dir: FileSystemDirectoryHandle, name: string): Promise<string | null> {
         try {
-            const fileHandle = await handle.getFileHandle(filename);
-            const file = await fileHandle.getFile();
-            const raw = await file.text();
-            return normalizeText(raw);
-        } catch (err) {
-            console.warn(`File ${filename} not found in selected directory.`);
-            throw err;
+            const text = await readFileText(dir, name);
+            return text === null ? null : normalizeText(text);
+        } catch (e) {
+            throw new StoryFileUnreadableError(name, e);
         }
     }
 
@@ -168,48 +181,14 @@ export class FileSystemService {
     }
 
     /**
-     * Compares `files`, the open Book's by name, with those in the folder.
-     * @returns A list of files and their difference status.
+     * The known story files that `files`, the open Book's by name, or the folder holds, with the text of each side.
+     * Rejects as {@link readStoryFiles} does.
      */
-    async compareWithDisk(files: ReadonlyMap<string, string>, handle: FileSystemDirectoryHandle): Promise<{ name: string, bookContent: string, diskContent: string, status: 'changed' | 'identical' | 'new_in_db' | 'new_on_disk' }[]> {
-        const results: { name: string, bookContent: string, diskContent: string, status: 'changed' | 'identical' | 'new_in_db' | 'new_on_disk' }[] = [];
-
-        // Aggregate known story files from all locales
-        const storyFiles = new Set<string>();
-        Object.values(LOCALES).forEach(locale => {
-            Object.values(locale.coreFilenames).forEach(filename => {
-                storyFiles.add(filename);
-            });
-        });
-
-        for (const filename of storyFiles) {
-            let diskContent: string | null = null;
-            try {
-                const fileHandle = await handle.getFileHandle(filename);
-                const file = await fileHandle.getFile();
-                diskContent = await file.text();
-            } catch {
-                diskContent = null;
-            }
-
-            const inBook = files.has(filename);
-            const bookContent = files.get(filename) ?? '';
-            const actualDisk = diskContent || '';
-
-            if (inBook && diskContent !== null) {
-                if (bookContent === actualDisk) {
-                    results.push({ name: filename, bookContent, diskContent: actualDisk, status: 'identical' });
-                } else {
-                    results.push({ name: filename, bookContent, diskContent: actualDisk, status: 'changed' });
-                }
-            } else if (inBook && diskContent === null) {
-                results.push({ name: filename, bookContent, diskContent: '', status: 'new_in_db' });
-            } else if (!inBook && diskContent !== null) {
-                results.push({ name: filename, bookContent: '', diskContent: actualDisk, status: 'new_on_disk' });
-            }
-        }
-
-        return results;
+    async compareWithDisk(files: ReadonlyMap<string, string>, handle: FileSystemDirectoryHandle): Promise<ComparedFile[]> {
+        const inFolder = await this.readStoryFiles(handle);
+        return [...this.knownStoryFiles()]
+            .filter(name => files.has(name) || inFolder.has(name))
+            .map(name => ({ name, book: comparedBookText(files.get(name)), folder: inFolder.get(name) ?? null }));
     }
 
     /**
@@ -228,25 +207,23 @@ export class FileSystemService {
         await this.files.save(filename, content);
     }
 
-    /**
-     * Low-level write to a directory handle.
-     * Used only during manual sync to local disk.
-     */
+    /** Writes `content` as the file `filename`; a write that fails leaves the folder as it was. */
     async writeToDiskHandle(handle: FileSystemDirectoryHandle, filename: string, content: string): Promise<void> {
+        const existed = await handle.getFileHandle(filename).then(() => true, (e: unknown) => {
+            if (isNotFound(e)) return false;
+            throw e;
+        });
+        let writable: FileSystemWritableFileStream | undefined;
         try {
+            // `create: true` makes an empty file under the final name at once; the text replaces it only on `close()`.
             const fileHandle = await handle.getFileHandle(filename, { create: true });
-            const writable = await fileHandle.createWritable();
+            writable = await fileHandle.createWritable();
             await writable.write(content);
             await writable.close();
-        } catch (err) {
-            console.error(`Failed to write file ${filename} to disk`, err);
-            throw err;
+        } catch (e) {
+            await writable?.abort().catch((cleanup: unknown) => console.warn('[FileSystemService] Aborting a failed write failed', cleanup));
+            if (!existed) await handle.removeEntry(filename).catch((cleanup: unknown) => console.warn('[FileSystemService] Removing an unwritten file failed', cleanup));
+            throw e;
         }
     }
-
-    // ========== Save Slot Management (Local Folder Sync) ==========
-
-    /**
-     * Gets or creates the 'saves' subdirectory within the current directory handle.
-     */
 }

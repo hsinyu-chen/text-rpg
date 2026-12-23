@@ -444,10 +444,9 @@ export class SessionService {
         return run;
     }
 
-    /** {@link serial}, running `stale` instead of `work` when the session generation changed since the call. */
-    private serialInSession<T>(work: () => Promise<T>, stale: () => T): Promise<T> {
-        const generation = this.generation;
-        return this.serial(async () => (this.generation === generation ? work() : stale()));
+    /** {@link serial}, running `stale` instead of `work` once `session`, by default that at the call, is no longer the current one. */
+    private serialInSession<T>(work: () => Promise<T>, stale: () => T, session = this.mark()): Promise<T> {
+        return this.serial(async () => (this.isCurrent(session) ? work() : stale()));
     }
 
     /**
@@ -1067,11 +1066,29 @@ export class SessionService {
      * rejects, changing nothing, when the session changed since the call.
      */
     updateSingleFile(filePath: string, content: string): Promise<void> {
+        return this.serialInSession(() => this.writeFile(filePath, content), () => this.refuseFileWrite());
+    }
+
+    /**
+     * Writes what `change` makes of a file, as {@link updateSingleFile} does: it gets the content the file has once
+     * every earlier switch, save and single-file write has settled, undefined when it is not loaded, and gives the new
+     * one, or null to write nothing. Resolves with whether it wrote. Rejects, changing nothing, with what `change`
+     * throws, and once `session` is no longer the current one; when only saving the Book fails, the file is in the
+     * session already.
+     */
+    editSingleFile(filePath: string, change: (content: string | undefined) => string | null, session: SessionMark): Promise<boolean> {
         return this.serialInSession(async () => {
-            await this.sessionFile.writeSingleFile(filePath, content);
-            console.log('[SessionService] Updated file:', filePath);
-            await this.saveSession(true);
-        }, () => this.refuseFileWrite());
+            const content = change(this.state.loadedFiles().get(filePath));
+            if (content === null) return false;
+            await this.writeFile(filePath, content);
+            return true;
+        }, () => this.refuseFileWrite(), session);
+    }
+
+    private async writeFile(filePath: string, content: string): Promise<void> {
+        await this.sessionFile.writeSingleFile(filePath, content);
+        console.log('[SessionService] Updated file:', filePath);
+        await this.saveSession(true);
     }
 
     /**

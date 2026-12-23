@@ -52,23 +52,20 @@ mat-dialog-content {
 }
 
 .status-tag {
+    flex-shrink: 0;
     font-size: var(--app-font-size-2xs);
-    padding: 2px var(--space-2);
+    padding: 0.15em 0.65em;
     border-radius: var(--radius-sm);
-    text-transform: uppercase;
     font-weight: bold;
+    background: color-mix(in srgb, var(--status-warning) 13%, transparent);
+    color: color-mix(in srgb, var(--status-warning) 70%, white);
 
-    &.changed {
-        background: color-mix(in srgb, var(--status-warning) 13%, transparent);
-        color: color-mix(in srgb, var(--status-warning) 70%, white);
-    }
-
-    &.new_in_db {
+    &.only-in-book {
         background: color-mix(in srgb, var(--status-success) 13%, transparent);
         color: var(--status-success-light);
     }
 
-    &.new_on_disk {
+    &.only-in-folder {
         background: color-mix(in srgb, var(--accent-purple) 13%, transparent);
         color: var(--accent-purple-light);
     }
@@ -84,17 +81,16 @@ mat-dialog-content {
     color: color-mix(in srgb, var(--status-warning) 70%, white);
 }
 
-.monaco-diff-container {
-    flex: 1;
-    min-height: 350px;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-sm);
-    overflow: hidden;
+.direction-icon {
+    @include mat-icon-sized(1.2em);
+    margin-inline-start: 0.35em;
+    // Puts the middle of the icon at the middle of the capitals and CJK characters beside it.
+    vertical-align: -0.2em;
 }
 
-.no-changes {
-    padding: 40px;
-    text-align: center;
+.summary {
+    margin-inline-end: 0.75em;
+    font-size: var(--app-font-size-sm);
     color: var(--text-secondary);
 }
 
