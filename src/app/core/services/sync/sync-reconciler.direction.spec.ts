@@ -37,6 +37,7 @@ function makeBackend(): SyncBackend & { _objects: Record<SyncResource, Map<strin
         configFingerprint: () => 'test',
         isAuthenticated: () => true,
         async authenticate() { /* no-op */ },
+        locationId: async () => null,
         async list(resource: SyncResource): Promise<RemoteEntry[]> {
             return [...objects[resource].entries()].map(([id, r]) => ({
                 id,
@@ -145,7 +146,7 @@ function setup(): {
 }
 
 async function run(reconciler: SyncReconciler, backend: SyncBackend, direction: SyncDirection) {
-    return reconciler.reconcileAll(backend, direction, TestBed.inject(SyncBaselineStore).open('s3'), () => false);
+    return reconciler.reconcileAll(backend, direction, TestBed.inject(SyncBaselineStore).open('s3', null), () => false);
 }
 
 function seedLocal(localBooks: Map<string, FakeBook>, b: FakeBook) {

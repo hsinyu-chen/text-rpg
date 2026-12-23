@@ -140,6 +140,12 @@ export interface SyncBackend {
     isAuthenticated(): boolean;
     authenticate(): Promise<void>;
 
+    /**
+     * The sync location's own id, which a baseline belongs to. Without one, `create` stores a new random id
+     * in the location and resolves it; resolves `null` otherwise, and when the location refuses to store it.
+     */
+    locationId(create: boolean): Promise<string | null>;
+
     list(resource: SyncResource): Promise<RemoteEntry[]>;
     read(resource: SyncResource, id: string): Promise<string>;
     /**

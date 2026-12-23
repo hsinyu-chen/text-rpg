@@ -11,6 +11,7 @@ import { SyncResource } from '../sync.types';
  *   `<TOMBSTONE_DIR[r]>/<id>/<deletedAt>`               (tombstones)
  *   `settings.json`                                     (settings)
  *   `prompts.json`                                      (prompts)
+ *   `location.json`                                     (the location's id)
  *
  * Snapshot tree layout (nested under `snapshots/<sid>/`):
  *   `manifest.json`
@@ -30,6 +31,7 @@ export const TOMBSTONE_DIR: Record<SyncResource, string> = {
 
 export const SETTINGS_KEY = 'settings.json';
 export const PROMPTS_KEY = 'prompts.json';
+export const LOCATION_KEY = 'location.json';
 
 export const SNAPSHOTS_DIR = 'snapshots';
 

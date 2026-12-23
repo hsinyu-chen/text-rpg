@@ -73,10 +73,20 @@ function parseBaselines(raw: string | null): Map<string, BookBaseline> {
     return valid;
 }
 
+/** Whether a build without sync locations stored the value: every other one names its location, `null` for a cloud without an id. */
+function isWithoutLocation(raw: string): boolean {
+    try {
+        const stored: unknown = JSON.parse(raw);
+        return stored !== null && typeof stored === 'object' && !('location' in stored);
+    } catch {
+        return false;
+    }
+}
+
 class StoredBaseline implements SyncBaseline {
     private readonly books: Map<string, BookBaseline>;
 
-    constructor(private readonly kv: KVStore, private readonly key: string) {
+    constructor(private readonly kv: KVStore, private readonly key: string, private readonly location: string | null) {
         this.books = this.read();
     }
 
@@ -110,19 +120,39 @@ class StoredBaseline implements SyncBaseline {
         const stored = this.read();
         change(stored);
         try {
-            this.kv.set(this.key, JSON.stringify({ books: Object.fromEntries(stored) }));
+            this.kv.set(this.key, JSON.stringify({ location: this.location, books: Object.fromEntries(stored) }));
         } catch (e) {
             console.error('[SyncBaselineStore] Storing the baselines failed', e);
         }
     }
 }
 
-/** Each sync backend's baselines on this device, one KV key per backend, never synced. */
+/**
+ * The baselines on this device, one KV key per sync location, never synced: `<backend>:<location id>`, or `<backend>`
+ * for a cloud without an id, which is also the only key builds without sync locations read and write.
+ */
 @Injectable({ providedIn: 'root' })
 export class SyncBaselineStore {
     private readonly kv = inject(KVStore);
 
-    open(backendId: SyncBackendId): SyncBaseline {
-        return new StoredBaseline(this.kv, BASELINE_KEY_PREFIX + backendId);
+    open(backendId: SyncBackendId, location: string | null): SyncBaseline {
+        const withoutId = BASELINE_KEY_PREFIX + backendId;
+        if (location === null) return new StoredBaseline(this.kv, withoutId, null);
+        const key = `${withoutId}:${location}`;
+        this.takeOver(withoutId, key);
+        return new StoredBaseline(this.kv, key, location);
+    }
+
+    /** Moves the baselines a build without sync locations left at `from` to `to`, unless that location has its own. */
+    private takeOver(from: string, to: string): void {
+        const raw = this.kv.get(from);
+        if (raw === null || !isWithoutLocation(raw) || this.kv.get(to) !== null) return;
+        try {
+            this.kv.set(to, raw);
+        } catch (e) {
+            console.error('[SyncBaselineStore] Taking over the stored baselines failed', e);
+            return;
+        }
+        this.kv.remove(from);
     }
 }

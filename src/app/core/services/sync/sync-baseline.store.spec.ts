@@ -1,11 +1,11 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TestBed } from '@angular/core/testing';
 import { InMemoryKVStore } from '../../testing/in-memory-kv-store';
 import { KVStore } from '../kv/kv-store';
 import type { BookMark } from './book-containment';
 import { SyncBaselineStore, type BookBaseline } from './sync-baseline.store';
 
-const KEY = 'sync_baseline_s3';
+const KEY = 'sync_baseline_s3:here';
 
 describe('SyncBaselineStore', () => {
     let kv: InMemoryKVStore;
@@ -18,22 +18,24 @@ describe('SyncBaselineStore', () => {
         store = TestBed.inject(SyncBaselineStore);
     });
 
-    it('stores each change at once, per source', () => {
-        const s3 = store.open('s3');
-        s3.set('b1', { local: 1, remote: 2 });
-        store.open('file').set('b1', { local: 3, remote: 4 });
+    afterEach(() => vi.restoreAllMocks());
 
-        expect(stored()).toEqual({ books: { b1: { local: 1, remote: 2 } } });
-        expect(store.open('s3').get('b1')).toEqual({ local: 1, remote: 2 });
+    it('stores each change at once, under a key of the source and the location', () => {
+        const s3 = store.open('s3', 'here');
+        s3.set('b1', { local: 1, remote: 2 });
+        store.open('file', 'here').set('b1', { local: 3, remote: 4 });
+
+        expect(stored()).toEqual({ location: 'here', books: { b1: { local: 1, remote: 2 } } });
+        expect(store.open('s3', 'here').get('b1')).toEqual({ local: 1, remote: 2 });
 
         s3.set('b2', { local: 5, remote: 5 });
         s3.retainOnly(new Set(['b2']));
-        expect(stored()).toEqual({ books: { b2: { local: 5, remote: 5 } } });
+        expect(stored()).toEqual({ location: 'here', books: { b2: { local: 5, remote: 5 } } });
         expect(s3.get('b1')).toBeUndefined();
     });
 
     it('writes nothing for a baseline that did not change', () => {
-        const s3 = store.open('s3');
+        const s3 = store.open('s3', 'here');
         s3.set('b1', { local: 1, remote: 2 });
         const set = vi.spyOn(kv, 'set');
 
@@ -48,10 +50,10 @@ describe('SyncBaselineStore', () => {
         const at = (mark?: Partial<BookMark>): BookBaseline => ({ local: 10, remote: 20, ...(mark && { matched: { ...matched, ...mark } }) });
 
         it('is stored and read with the times', () => {
-            store.open('s3').set('b1', at({}));
+            store.open('s3', 'here').set('b1', at({}));
 
-            expect(stored()).toEqual({ books: { b1: at({}) } });
-            expect(store.open('s3').get('b1')).toEqual(at({}));
+            expect(stored()).toEqual({ location: 'here', books: { b1: at({}) } });
+            expect(store.open('s3', 'here').get('b1')).toEqual(at({}));
         });
 
         it.each<[string, BookBaseline, BookBaseline]>([
@@ -63,12 +65,12 @@ describe('SyncBaselineStore', () => {
             ['is replaced by another folder', at({}), at({ collectionId: 'c1' })],
             ['goes with the version it was of', at({}), { local: 11, remote: 20 }],
         ])('%s', (_what, held, next) => {
-            store.open('s3').set('b1', held);
+            store.open('s3', 'here').set('b1', held);
             const write = vi.spyOn(kv, 'set');
 
-            store.open('s3').set('b1', next);
+            store.open('s3', 'here').set('b1', next);
 
-            expect(store.open('s3').get('b1')).toEqual(next);
+            expect(store.open('s3', 'here').get('b1')).toEqual(next);
             expect(write).toHaveBeenCalledTimes(JSON.stringify(next) === JSON.stringify(held) ? 0 : 1);
         });
 
@@ -77,28 +79,87 @@ describe('SyncBaselineStore', () => {
         ])('is read as not known with %s, the times staying', (_what, mark) => {
             kv.set(KEY, JSON.stringify({ books: { b1: { local: 10, remote: 20, matched: mark } } }));
 
-            expect(store.open('s3').get('b1')).toEqual({ local: 10, remote: 20 });
+            expect(store.open('s3', 'here').get('b1')).toEqual({ local: 10, remote: 20 });
+        });
+    });
+
+    it('holds those of each location apart, a cloud without an id being one of its own', () => {
+        const locations = ['here', 'there', null];
+        locations.forEach((location, i) => store.open('s3', location).set('b1', { local: i, remote: i }));
+        store.open('s3', 'there').retainOnly(new Set());
+
+        expect(locations.map(location => store.open('s3', location).get('b1')?.local)).toEqual([0, undefined, 2]);
+        expect(kv.keys().sort()).toEqual(['sync_baseline_s3', 'sync_baseline_s3:here', 'sync_baseline_s3:there']);
+    });
+
+    describe('those a build without locations stored', () => {
+        const earlier = JSON.stringify({ books: { b1: { local: 1, remote: 2 } } });
+
+        beforeEach(() => kv.set('sync_baseline_s3', earlier));
+
+        it('go to the first location with an id that is opened, and to no other one', () => {
+            expect(store.open('s3', 'here').get('b1')).toEqual({ local: 1, remote: 2 });
+
+            expect(kv.keys()).toEqual([KEY]);
+            expect([store.open('s3', 'there').get('b1'), store.open('s3', null).get('b1')]).toEqual([undefined, undefined]);
+            expect(store.open('s3', 'here').get('b1')).toEqual({ local: 1, remote: 2 });
+        });
+
+        it('are those of a cloud without an id as well, which has them for its own from its first change on', () => {
+            const none = store.open('s3', null);
+            expect(none.get('b1')).toEqual({ local: 1, remote: 2 });
+            none.set('b2', { local: 3, remote: 3 });
+
+            expect(store.open('s3', 'here').get('b1')).toBeUndefined();
+            expect(store.open('s3', null).get('b1')).toEqual({ local: 1, remote: 2 });
+        });
+
+        it('stay when the location has its own, going to the next one without', () => {
+            kv.remove('sync_baseline_s3');
+            store.open('s3', 'here').set('b1', { local: 5, remote: 5 });
+            kv.set('sync_baseline_s3', earlier);
+
+            expect(store.open('s3', 'here').get('b1')).toEqual({ local: 5, remote: 5 });
+            expect(store.open('s3', 'there').get('b1')).toEqual({ local: 1, remote: 2 });
+        });
+
+        it('stay where they are when the storage refuses the move', () => {
+            const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+            vi.spyOn(kv, 'set').mockImplementationOnce(() => { throw new DOMException('full', 'QuotaExceededError'); });
+
+            expect(store.open('s3', 'here').get('b1')).toBeUndefined();
+
+            expect(error).toHaveBeenCalledOnce();
+            expect(store.open('s3', 'here').get('b1')).toEqual({ local: 1, remote: 2 });
+        });
+
+        it.each(['', '{"books":', 'null'])('go nowhere when they are %s', value => {
+            kv.set('sync_baseline_s3', value);
+
+            store.open('s3', 'here');
+
+            expect(kv.keys()).toEqual(['sync_baseline_s3']);
         });
     });
 
     it('leaves what the sync of another tab stored meanwhile', () => {
-        const here = store.open('s3');
-        store.open('s3').set('theirs', { local: 1, remote: 1 });
+        const here = store.open('s3', 'here');
+        store.open('s3', 'here').set('theirs', { local: 1, remote: 1 });
         here.set('mine', { local: 2, remote: 2 });
         here.retainOnly(new Set(['mine']));
 
-        expect(stored()).toEqual({ books: { theirs: { local: 1, remote: 1 }, mine: { local: 2, remote: 2 } } });
+        expect(stored()).toEqual({ location: 'here', books: { theirs: { local: 1, remote: 1 }, mine: { local: 2, remote: 2 } } });
     });
 
     it.each(['', '{"books":', 'null', '[]', '{"books":null}', '{"books":7}'])('holds none from the value %s', value => {
         kv.set(KEY, value);
 
-        expect(store.open('s3').get('b1')).toBeUndefined();
+        expect(store.open('s3', 'here').get('b1')).toBeUndefined();
     });
 
     it('takes an entry without two numbers for none and keeps the others', () => {
         kv.set(KEY, JSON.stringify({ books: { a: null, b: { local: 1 }, c: { local: '1', remote: 2 }, d: { local: null, remote: 2 }, ok: { local: 1, remote: 2 } } }));
-        const s3 = store.open('s3');
+        const s3 = store.open('s3', 'here');
 
         expect(['a', 'b', 'c', 'd', 'ok'].map(id => s3.get(id))).toEqual([undefined, undefined, undefined, undefined, { local: 1, remote: 2 }]);
     });
@@ -106,7 +167,7 @@ describe('SyncBaselineStore', () => {
     it('goes on for the running sync when storing fails', () => {
         const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
         vi.spyOn(kv, 'set').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError'); });
-        const s3 = store.open('s3');
+        const s3 = store.open('s3', 'here');
 
         s3.set('b1', { local: 1, remote: 2 });
 

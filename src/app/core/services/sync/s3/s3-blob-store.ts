@@ -168,19 +168,9 @@ export class S3BlobStore implements BlobStore {
         }));
     }
 
+    /** Lists instead of asking for the object: a key that may list only under a prefix gets a 403, not a 404, for one that is not there. */
     async exists(path: string): Promise<boolean> {
-        const sdk = this.clientSvc.getSdk();
-        const client = this.clientSvc.getClient();
-        try {
-            await client.send(new sdk.HeadObjectCommand({
-                Bucket: this.clientSvc.getBucket(),
-                Key: this.absKey(path)
-            }));
-            return true;
-        } catch (e) {
-            if (this.clientSvc.isNotFound(e)) return false;
-            throw e;
-        }
+        return (await this.list(path, { withMeta: false })).some(entry => entry.path === path);
     }
 
     async listFolders(prefix: string): Promise<string[]> {

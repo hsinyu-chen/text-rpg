@@ -32,6 +32,7 @@ function backend(id: SyncBackendId) {
         configFingerprint: () => id,
         initAsync: vi.fn(async () => undefined),
         authenticate: vi.fn(async () => undefined),
+        locationId: vi.fn(async () => 'loc-1'),
         restoreSnapshot: vi.fn(async () => undefined),
         writeSettings: vi.fn(async () => undefined),
     };

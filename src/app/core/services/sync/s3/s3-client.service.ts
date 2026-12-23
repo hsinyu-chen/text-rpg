@@ -217,15 +217,4 @@ export class S3ClientService {
             return false;
         }
     }
-
-    /**
-     * S3-specific NoSuchKey/404 detector. Used by repositories doing
-     * "absent → null" reads.
-     */
-    isNotFound(err: unknown): boolean {
-        if (this.sdk && err instanceof this.sdk.S3ServiceException) {
-            return err.name === 'NoSuchKey' || err.$metadata?.httpStatusCode === 404;
-        }
-        return false;
-    }
 }

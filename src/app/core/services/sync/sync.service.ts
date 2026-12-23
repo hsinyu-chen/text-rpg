@@ -39,7 +39,7 @@ interface ExclusiveRun {
  * forcePush, forcePull, restoreSnapshot, settings/prompts blobs), the
  * `inFlight` mutex, and the post-reconcile session reload. Reconciliation
  * itself lives in `SyncReconciler` and settling the conflicts it finds in
- * `SyncConflictResolver`, both against the backend's `SyncBaselineStore`
+ * `SyncConflictResolver`, both against the sync location's `SyncBaselineStore`
  * baselines; auto-sync scheduling in `AutoSyncScheduler`, what those syncs
  * tell the player in `AutoSyncNoticeService`; backend resolution in
  * `SyncBackendResolver`; snapshot CRUD in `SnapshotService`.
@@ -179,7 +179,9 @@ export class SyncService {
         const backend = await this.backends.getActiveBackend();
         await backend.authenticate();
 
-        const baseline = this.baselines.open(backend.id);
+        // A pull-only sync never writes the cloud, so it does not create the location's id either.
+        const location = await backend.locationId(direction !== 'pull-only');
+        const baseline = this.baselines.open(backend.id, location);
         const { totals, downloadedBookIds, deletedBookIds, conflicts } = await this.reconciler.reconcileAll(
             backend, direction, baseline, id => id === this.session.currentBookId() && this.openBook.isInUse(),
         );
@@ -190,7 +192,7 @@ export class SyncService {
         this.pruneBackupsInBackground();
 
         this.scheduler.notifySyncCompleted();
-        return { route: { backendId: backend.id, direction }, report: totals };
+        return { route: { backendId: backend.id, location, direction }, report: totals };
     }
 
     /** Not awaited: a sync, and the start-up that may wait for one, goes on whatever the backups' database does. */
@@ -265,7 +267,7 @@ export class SyncService {
             }
             const backend = await this.backends.getActiveBackend();
             await backend.authenticate();
-            const report = await this.reconciler.forcePushAll(backend, this.baselines.open(backend.id));
+            const report = await this.reconciler.forcePushAll(backend, this.baselines.open(backend.id, await backend.locationId(true)));
             this.snapshot.runRetentionInBackground();
             this.scheduler.notifySyncCompleted();
             return report;
@@ -293,7 +295,7 @@ export class SyncService {
             if (!opts.skipSnapshot) {
                 await this.snapshot.createPreOpSnapshot('forcePull', 'local', () => this.reconciler.collectLocalSnapshotPayload());
             }
-            const report = await this.runForcePull();
+            const report = await this.runForcePull(false);
             this.snapshot.runRetentionInBackground();
             this.scheduler.notifySyncCompleted();
             // Saving the open Book asked for a sync, which would follow a minute later.
@@ -310,12 +312,17 @@ export class SyncService {
         return this.session.saveCurrentSessionToBook({ bumpTimestamp: false });
     }
 
-    private async runForcePull(): Promise<ForcePullReport> {
+    /**
+     * Mirrors the cloud onto this device, rebuilding the baselines from what it writes. `createLocation`
+     * after a restore, which wrote the cloud; a plain force pull does not.
+     */
+    private async runForcePull(createLocation: boolean): Promise<ForcePullReport> {
         const backend = await this.backends.getActiveBackend();
         await backend.authenticate();
+        const location = await backend.locationId(createLocation);
         const activeBookId = this.session.currentBookId();
         const { report, activeBookGone, activeBookOverwritten } =
-            await this.reconciler.forcePullAll(backend, activeBookId, this.baselines.open(backend.id));
+            await this.reconciler.forcePullAll(backend, activeBookId, this.baselines.open(backend.id, location));
 
         await this.collections.load();
 
@@ -389,7 +396,7 @@ export class SyncService {
 
                 await backend.restoreSnapshot(snapshotId);
 
-                const report = await this.runForcePull();
+                const report = await this.runForcePull(true);
                 this.snapshot.runRetentionInBackground();
 
                 // Stamp lastSyncAt + clear failure counter together. Without

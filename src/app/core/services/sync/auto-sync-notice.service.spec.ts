@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SyncWorld, type SyncDevice } from '../../testing/sync-devices';
+import { SyncWorld, type FakeBlobStore, type SyncDevice } from '../../testing/sync-devices';
 import { BookRepository } from '../storage/book.repository';
 import { AutoSyncNoticeService, type AutoSyncNotice } from './auto-sync-notice.service';
 import { AutoSyncScheduler } from './auto-sync-scheduler.service';
+import { LOCATION_KEY } from './layout/sync-paths';
 
 const BOOKS = /^books\//;
 const COLLECTIONS = /^collections\//;
@@ -24,13 +25,23 @@ describe('AutoSyncNoticeService', () => {
         world.tick();
 
         refused = {};
-        const { cloud } = world;
+        refusing(world.cloud);
+    });
+
+    /** Has `cloud` refuse what `refused` matches at the time. */
+    function refusing(cloud: FakeBlobStore): void {
         const answer = (request: keyof typeof refused, path: string) => { if (refused[request]?.test(path)) throw new Error(`${request} refused`); };
         const [write, read, list] = [cloud.write.bind(cloud), cloud.read.bind(cloud), cloud.list.bind(cloud)];
         vi.spyOn(cloud, 'write').mockImplementation(async (path, text, meta) => { answer('write', path); return write(path, text, meta); });
         vi.spyOn(cloud, 'read').mockImplementation(async path => { answer('read', path); return read(path); });
         vi.spyOn(cloud, 'list').mockImplementation(async prefix => { answer('list', prefix); return list(prefix); });
-    });
+    }
+
+    /** Has A sync with another location of the same kind of source from now on. */
+    function moveElsewhere(): void {
+        a.cloud = world.addCloud();
+        refusing(a.cloud);
+    }
 
     afterEach(() => vi.restoreAllMocks());
 
@@ -128,6 +139,33 @@ describe('AutoSyncNoticeService', () => {
         a.direction = 'push-only';
 
         expect(await namesAfter({ write: BOOKS }, { write: BOOKS })).toEqual([null, ['X']]);
+    });
+
+    it('tells of a Book again that fails twice in a row at another location', async () => {
+        await a.play('X', 'a2');
+        expect(await namesAfter({ write: BOOKS }, { write: BOOKS })).toEqual([null, ['X']]);
+
+        moveElsewhere();
+
+        expect(await namesAfter({ write: BOOKS }, { write: BOOKS })).toEqual([null, ['X']]);
+    });
+
+    it('says nothing of a Book that failed once at each of two locations', async () => {
+        await a.play('X', 'a2');
+        expect(await namesAfter({ write: BOOKS })).toEqual([null]);
+
+        moveElsewhere();
+
+        expect(await namesAfter({ write: BOOKS })).toEqual([null]);
+    });
+
+    it('counts the pull-only syncs with a cloud that has no location id as those of one place', async () => {
+        await b.play('X', 'b2');
+        await b.runSync();
+        world.cloud.files.delete(LOCATION_KEY);
+        a.direction = 'pull-only';
+
+        expect(await namesAfter({ read: BOOKS }, { read: BOOKS }, { read: BOOKS })).toEqual([null, ['X'], null]);
     });
 
     it('leaves the counts as they are over a sync that failed as a whole', async () => {

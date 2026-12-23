@@ -516,7 +516,7 @@ export class SyncReconciler {
             }
         }
 
-        // A deletion still waiting is judged by what this device had last matched, also after the cloud was emptied.
+        // A deletion still waiting is judged by what this device had last matched, also after the Book was gone from the cloud.
         baseline?.retainOnly(new Set([...localById.keys(), ...remoteById.keys(), ...this.tombstones.read('book').map(p => p.id)]));
         return report;
     }

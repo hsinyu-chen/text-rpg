@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Book, ChatMessage } from '../../models/types';
 import { SyncWorld, buildBook, textsOf, type FakeBlobStore, type SyncDevice } from '../../testing/sync-devices';
 import { markOf } from './book-containment';
+import { LOCATION_KEY } from './layout/sync-paths';
 import { UNJUDGED_REMOTE, UNSEEN_REMOTE, type BookBaseline } from './sync-baseline.store';
 import type { SyncDirection } from './sync.types';
 
@@ -610,7 +611,7 @@ describe('SyncReconciler over a Book both sides hold', () => {
 
             expect(await device.runSync()).toMatchObject({ deleted: 1, errors: [] });
 
-            expect([[...cloud.files.keys()], keptHere()]).toEqual([['tombstones/books/X/700'], []]);
+            expect([[...cloud.files.keys()], keptHere()]).toEqual([['tombstones/books/X/700', LOCATION_KEY], []]);
         });
     });
 
@@ -683,7 +684,7 @@ describe('SyncReconciler over a Book both sides hold', () => {
             const report = await device.runSync();
 
             expect(report).toMatchObject({ deleted: 0, downloaded: 0, errors: [{ resource: 'book', id: 'X', op: 'delete' }] });
-            expect([[...cloud.files.keys()], device.books.size, device.pending.read('book')]).toEqual([files, 0, [{ id: 'X', deletedAt: AT }]]);
+            expect([[...cloud.files.keys()], device.books.size, device.pending.read('book')]).toEqual([[...files, LOCATION_KEY], 0, [{ id: 'X', deletedAt: AT }]]);
 
             repair();
             expect(await device.runSync()).toMatchObject({ deleted: 1, errors: [] });
@@ -738,7 +739,7 @@ describe('SyncReconciler over a Book both sides hold', () => {
 
             await device.runSync();
 
-            expect([...cloud.files.keys()]).toEqual([`tombstones/books/X/${AT}`]);
+            expect([...cloud.files.keys()]).toEqual([LOCATION_KEY, `tombstones/books/X/${AT}`]);
             expect(device.pending.read('book')).toEqual([]);
         });
     });

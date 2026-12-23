@@ -38,7 +38,10 @@ describe('SyncService and the current Book', () => {
     const books = { get: vi.fn(async (): Promise<{ name: string; lastActiveAt: number } | undefined> => ({ name: 'Act 1', lastActiveAt: 7 })), list: vi.fn(async () => []) };
     const reconciler = { reconcileAll: vi.fn(), forcePushAll: vi.fn(), forcePullAll: vi.fn() };
     const resolver = { resolve: vi.fn<SyncConflictResolver['resolve']>() };
-    const backend = { id: 's3', authenticate: vi.fn(async () => undefined) };
+    const backend = {
+        id: 's3', authenticate: vi.fn(async () => undefined), restoreSnapshot: vi.fn(async () => undefined),
+        locationId: vi.fn(async (create: boolean) => (create ? 'loc-1' : null)),
+    };
     const activeDirection = vi.fn<() => SyncDirection | null>();
     const bookBackups = { prune: vi.fn<() => Promise<void>>() };
     const use = { isRunning: vi.fn<() => boolean>(), isInUse: vi.fn<() => boolean>() };
@@ -203,18 +206,23 @@ describe('SyncService and the current Book', () => {
         expect([inUse('b1'), inUse('b2')]).toEqual([true, false]);
     });
 
-    it.each<[string, () => Promise<unknown>, () => SyncBaseline]>([
-        ['a sync', () => sync.syncAll(), () => reconciler.reconcileAll.mock.calls[0][2]],
-        ['a force push', () => sync.forcePushAll({ skipSnapshot: true }), () => reconciler.forcePushAll.mock.calls[0][1]],
-        ['a force pull', () => sync.forcePullAll({ skipSnapshot: true }), () => reconciler.forcePullAll.mock.calls[0][2]],
-    ])('hands %s the baselines of the source it runs on', async (_what, run, baselineOf) => {
+    it.each<[string, () => Promise<unknown>, () => SyncBaseline, string | null]>([
+        ['a two-way sync', () => sync.syncAll(), () => reconciler.reconcileAll.mock.calls[0][2], 'loc-1'],
+        ['a push-only sync', () => sync.syncAll('push-only'), () => reconciler.reconcileAll.mock.calls[0][2], 'loc-1'],
+        ['a pull-only sync', () => sync.syncAll('pull-only'), () => reconciler.reconcileAll.mock.calls[0][2], null],
+        ['a force push', () => sync.forcePushAll({ skipSnapshot: true }), () => reconciler.forcePushAll.mock.calls[0][1], 'loc-1'],
+        ['a force pull', () => sync.forcePullAll({ skipSnapshot: true }), () => reconciler.forcePullAll.mock.calls[0][2], null],
+        ['a restore', () => sync.restoreSnapshot('snap-1', { skipPreRestoreSnapshot: true }), () => reconciler.forcePullAll.mock.calls[0][2], 'loc-1'],
+    ])('hands %s the baselines of the location it runs on, with a new id when it writes the cloud', async (_what, run, baselineOf, location) => {
         reconciler.forcePullAll.mockResolvedValue({ report: {}, activeBookGone: false, activeBookOverwritten: false });
 
         await run();
         baselineOf().set('b1', { local: 1, remote: 2 });
 
-        expect(TestBed.inject(SyncBaselineStore).open('s3').get('b1')).toEqual({ local: 1, remote: 2 });
-        expect(TestBed.inject(SyncBaselineStore).open('file').get('b1')).toBeUndefined();
+        const store = TestBed.inject(SyncBaselineStore);
+        expect(backend.locationId).toHaveBeenCalledExactlyOnceWith(location !== null);
+        expect(store.open('s3', location).get('b1')).toEqual({ local: 1, remote: 2 });
+        expect([store.open('s3', 'loc-2').get('b1'), store.open('file', location).get('b1')]).toEqual([undefined, undefined]);
     });
 
     describe('conflicts', () => {

@@ -9,6 +9,7 @@ import { META_LAST_ACTIVE, SNAPSHOTS_DIR } from './layout/sync-paths';
 import { blobEntryToRemoteEntry } from './domain/entry-mapper';
 import { SettingsRepository } from './domain/settings-repository';
 import { PromptsRepository } from './domain/prompts-repository';
+import { LocationRepository } from './domain/location-repository';
 import { TombstoneRepository, TombstoneLayout } from './domain/tombstone-repository';
 import { BlobSnapshotTreeOps } from './domain/blob-snapshot-tree-ops';
 import { SnapshotStore } from './domain/snapshot-store';
@@ -121,6 +122,7 @@ export class GenericSyncBackend implements SyncBackend {
     protected readonly tombstones: TombstoneRepository;
     private readonly settings: SettingsRepository;
     private readonly prompts: PromptsRepository;
+    private readonly location: LocationRepository;
     private readonly snapshots: SnapshotStore;
 
     private readonly _config: SyncBackendConfig;
@@ -144,6 +146,7 @@ export class GenericSyncBackend implements SyncBackend {
         this.tombstones = new TombstoneRepository(this.blob, config.tombstoneLayout);
         this.settings = new SettingsRepository(this.blob);
         this.prompts = new PromptsRepository(this.blob);
+        this.location = new LocationRepository(this.blob);
         this.snapshots = new SnapshotStore(
             {
                 list: (r) => this.list(r),
@@ -168,6 +171,20 @@ export class GenericSyncBackend implements SyncBackend {
     authenticate(): Promise<void> { return this.lifecycle.authenticate(); }
     initAsync(): Promise<void> { return this.lifecycle.initAsync(); }
     configFingerprint(): string { return this.lifecycle.configFingerprint(); }
+
+    // ===== Location =======================================================
+
+    async locationId(create: boolean): Promise<string | null> {
+        const id = await this.location.read();
+        if (id !== null || !create) return id;
+        try {
+            return await this.location.create();
+        } catch (e) {
+            // A location that takes no writes still has Books to download.
+            console.warn('[GenericSyncBackend] Storing the location id failed; going on without one', e);
+            return null;
+        }
+    }
 
     // ===== Live tree IO ===================================================
 

@@ -11,9 +11,10 @@ export interface AutoSyncNotice {
     readonly names: readonly string[];
 }
 
-/** Where and which way a sync went. `backendId` is what its baselines were opened with. */
+/** Where and which way a sync went; its baselines were opened with `backendId` and `location`. */
 export interface SyncRoute {
     readonly backendId: SyncBackendId;
+    readonly location: string | null;
     readonly direction: SyncDirection;
 }
 
@@ -41,10 +42,10 @@ export class AutoSyncNoticeService {
     private countedOf = '';
 
     /** Takes in the report of an automatic sync that no caller tells of; {@link notice} follows once the names are looked up. */
-    take({ backendId, direction }: SyncRoute, { conflicts, errors }: SyncReport): void {
+    take({ backendId, location, direction }: SyncRoute, { conflicts, errors }: SyncReport): void {
         const untold = conflicts.filter(c => c.outcome !== 'left' || !this.toldLeft.has(c.bookId));
         for (const c of untold) if (c.outcome === 'left') this.toldLeft.add(c.bookId);
-        const repeated = this.countFailures(JSON.stringify([backendId, direction]), errors);
+        const repeated = this.countFailures(JSON.stringify([backendId, location, direction]), errors);
         if (untold.length > 0 || repeated.length > 0) void this.tell(untold, repeated);
     }
 

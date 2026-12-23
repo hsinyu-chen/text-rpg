@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Book, ChatMessage } from '../../models/types';
 import { SyncWorld, textsOf, type DeviceOptions, type FakeBlobStore, type SyncDevice } from '../../testing/sync-devices';
+import { LOCATION_KEY } from './layout/sync-paths';
 import type { SyncDirection } from './sync.types';
 
 /** Two devices and what was played on them. */
@@ -68,7 +69,7 @@ const SEQUENCES: readonly Sequence[] = [
         name: 'S3: the cloud is emptied and A, without B\'s turn, fills it again',
         run: async p => { await turn(p, p.b, 'b2'); p.cloud.files.clear(); await turn(p, p.a, 'a2'); await p.b.runSync(); },
         texts: ['first', 'a2', 'b2'], lostByOldBuilds: ['b2'],
-        check: ({ b }) => expect(keptOf(b)).toEqual([['first', 'b2', 'kb']]),
+        check: ({ b }) => expect([copiesOf(b), keptOf(b)]).toEqual([[['first', 'b2', 'kb']], []]),
     },
     {
         name: 'S4: B moves to a cloud where A has gone another way',
@@ -404,7 +405,7 @@ const RELABELLED: readonly Settling[] = [
     },
     {
         name: 'A renames, B plays on, A has no baseline: the content decides',
-        run: async p => { await relabels(p); await turn(p, p.b, 'b2'); p.a.kv.remove('sync_baseline_s3'); await p.a.runSync(); }, texts: ['first', 'b2'], settles: ['X | root | first b2 kb'],
+        run: async p => { await relabels(p); await turn(p, p.b, 'b2'); p.a.forgetBaselines(); await p.a.runSync(); }, texts: ['first', 'b2'], settles: ['X | root | first b2 kb'],
     },
 ];
 
@@ -476,7 +477,7 @@ const REWOUND: readonly Settling[] = [
     },
     {
         name: 'on A, B plays on, A has no baseline: the fuller version stays', start: ['first', 'second'],
-        run: async p => { await rewinds(p); await turn(p, p.b, 'b3'); p.a.kv.remove('sync_baseline_s3'); await p.a.runSync(); },
+        run: async p => { await rewinds(p); await turn(p, p.b, 'b3'); p.a.forgetBaselines(); await p.a.runSync(); },
         texts: ['first', 'second', 'b3'], settles: ['X | root | first second b3 kb'],
     },
 ];
@@ -863,21 +864,40 @@ describe('Books on several devices', () => {
     });
 
     it.each<[string, boolean]>([['a pull-only sync', true], ['a two-way sync whose tombstone fails', false]])(
-        'a deletion waiting while the cloud was empty still spares a version not seen, after %s', async (_name, pullOnly) => {
+        'a deletion waiting while the cloud was empty keeps the older version filled in since before it removes it, after %s', async (_name, pullOnly) => {
             const p = await start({ ...SEQUENCES[0], options: { b: { old: true } } }, false);
             await p.b.play('X', 'b2');
             p.world.tick();
             await p.a.remove('X');
             p.cloud.files.clear();
-            if (!pullOnly) vi.spyOn(p.cloud, 'write').mockRejectedValueOnce(new Error('offline'));
+            const write = p.cloud.write.bind(p.cloud);
+            const refusing = vi.spyOn(p.cloud, 'write').mockImplementation(async (path, text, meta) => {
+                if (path.startsWith('tombstones/')) throw new Error('offline');
+                await write(path, text, meta);
+            });
             await p.a.runSync(pullOnly ? 'pull-only' : 'two-way');
+            refusing.mockRestore();
             expect(p.a.pending.read('book')).toHaveLength(1);
             await p.b.runSync('push-only');
             for (const device of [p.a, p.b]) await device.runSync();
 
-            for (const device of [p.a, p.b]) expect(device.texts('X')).toEqual(['first', 'b2', 'kb']);
+            expect([p.a.books.size, p.b.books.size, p.cloud.books()]).toEqual([0, 0, []]);
+            expect(keptOf(p.a)).toEqual([['first', 'b2', 'kb']]);
         },
     );
+
+    it('a deletion waiting while the Books were gone from the cloud still spares a version not seen', async () => {
+        const p = await start({ ...SEQUENCES[0], options: { b: { old: true } } }, false);
+        await p.b.play('X', 'b2');
+        p.world.tick();
+        await p.a.remove('X');
+        for (const path of [...p.cloud.files.keys()]) if (path !== LOCATION_KEY) p.cloud.files.delete(path);
+        await p.a.runSync('pull-only');
+        await p.b.runSync('push-only');
+        for (const device of [p.a, p.b]) await device.runSync();
+
+        for (const device of [p.a, p.b]) expect(device.texts('X')).toEqual(['first', 'b2', 'kb']);
+    });
 
     describe('a Book deleted on this device', () => {
         it('S15: goes everywhere though the clock of the device that played it last is ahead', async () => {

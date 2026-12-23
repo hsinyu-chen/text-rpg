@@ -33,12 +33,12 @@ import type { BookMark } from '../services/sync/book-containment';
 import { cleanBookForSync, cleanCollectionForSync } from '../services/sync/clean.util';
 import { SLASH_TOMBSTONE_LAYOUT } from '../services/sync/domain/tombstone-repository';
 import { GenericSyncBackend } from '../services/sync/generic-sync-backend';
-import { META_LAST_ACTIVE, entryDirPrefix, entryPath } from '../services/sync/layout/sync-paths';
+import { LOCATION_KEY, META_LAST_ACTIVE, entryDirPrefix, entryPath } from '../services/sync/layout/sync-paths';
 import { PromptCloudSyncService } from '../services/sync/prompt-cloud-sync.service';
 import { ResourceAdapterRegistry } from '../services/sync/resource-adapter';
 import { SnapshotService } from '../services/sync/snapshot.service';
 import { SyncBackendResolver } from '../services/sync/sync-backend-resolver.service';
-import { SyncBaselineStore, type BookBaseline } from '../services/sync/sync-baseline.store';
+import { SyncBaselineStore, type BookBaseline, type SyncBaseline } from '../services/sync/sync-baseline.store';
 import { SyncConflictResolver } from '../services/sync/sync-conflict-resolver.service';
 import { SyncReconciler, type ReconcileResult } from '../services/sync/sync-reconciler.service';
 import { SyncService } from '../services/sync/sync.service';
@@ -46,7 +46,8 @@ import type { SyncBackend, SyncConflict, SyncDirection, SyncReport } from '../se
 import { SyncTombstoneTracker } from '../services/sync/tombstone-tracker.service';
 import { InMemoryKVStore } from './in-memory-kv-store';
 
-const BASELINE_KEY = 'sync_baseline_s3';
+/** What the key of the baselines of every location begins with. */
+const BASELINE_KEYS = 'sync_baseline_s3';
 
 export function buildBook(id: string, overrides: Partial<Book> = {}): Book {
     return cleanBookForSync({ id, name: id, collectionId: 'root', createdAt: 1, ...overrides });
@@ -259,7 +260,7 @@ class DeviceKVStore extends InMemoryKVStore {
     losesBaselines = false;
 
     override set(key: string, value: string): void {
-        if (this.losesBaselines && key === BASELINE_KEY) throw new Error('stopped');
+        if (this.losesBaselines && key.startsWith(BASELINE_KEYS)) throw new Error('stopped');
         super.set(key, value);
     }
 }
@@ -405,16 +406,29 @@ export class SyncDevice {
 
     /** The times of the baseline of `bookId`; what it was matched as is in {@link matchedAs}. */
     baseline(bookId: string): BookBaseline | undefined {
-        const known = this.injector.get(SyncBaselineStore).open('s3').get(bookId);
+        const known = this.baselines().get(bookId);
         return known && { local: known.local, remote: known.remote };
     }
 
     matchedAs(bookId: string): BookMark | undefined {
-        return this.injector.get(SyncBaselineStore).open('s3').get(bookId)?.matched;
+        return this.baselines().get(bookId)?.matched;
     }
 
+    /** Has this device have matched the Book with the cloud it syncs with, which gets an id when it has none. */
     setBaseline(bookId: string, baseline: BookBaseline): void {
-        this.injector.get(SyncBaselineStore).open('s3').set(bookId, baseline);
+        if (!this.cloud.files.has(LOCATION_KEY)) this.cloud.files.set(LOCATION_KEY, { text: '{"id":"location"}', meta: {}, modifiedAt: 0 });
+        this.baselines().set(bookId, baseline);
+    }
+
+    /** Has this device have matched nothing with any cloud. */
+    forgetBaselines(): void {
+        for (const key of this.kv.keys()) if (key.startsWith(BASELINE_KEYS)) this.kv.remove(key);
+    }
+
+    /** Those of the cloud it syncs with. */
+    private baselines(): SyncBaseline {
+        const file = this.cloud.files.get(LOCATION_KEY);
+        return this.injector.get(SyncBaselineStore).open('s3', file ? (JSON.parse(file.text) as { id: string }).id : null);
     }
 
     book(id: string): Book {
