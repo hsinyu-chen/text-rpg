@@ -170,6 +170,12 @@ body {
     color: var(--text-main);
 }
 
+/* A drawer at the end stands past the edge while it is closed or sliding, and focus moving into it would scroll the
+   container sideways and leave it there, which `hidden` allows. */
+.mat-sidenav-container.mat-drawer-container {
+    overflow: clip;
+}
+
 /* Custom Typography for Story */
 .prose-content {
     font-family: var(--app-font-family, 'Georgia', 'Cambria', 'Times New Roman', serif);
