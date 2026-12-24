@@ -46,6 +46,39 @@ describe('FileSystemService loading the picked folder', () => {
         vi.restoreAllMocks();
     });
 
+    describe('opening the folder picker', () => {
+        const picker = vi.fn<() => Promise<FileSystemDirectoryHandle>>();
+
+        beforeEach(() => vi.stubGlobal('showDirectoryPicker', picker));
+        afterEach(() => vi.unstubAllGlobals());
+
+        it('takes the folder picked', async () => {
+            const { handle } = fakeFolder({});
+            picker.mockResolvedValueOnce(handle);
+
+            await expect(fileSystem.selectDirectory()).resolves.toBe(handle);
+
+            expect(fileSystem.directoryHandle()).toBe(handle);
+        });
+
+        it('keeps the folder picked before when the player closes the picker', async () => {
+            const { handle } = fakeFolder({});
+            fileSystem.directoryHandle.set(handle);
+            picker.mockRejectedValueOnce(new DOMException('The user aborted a request.', 'AbortError'));
+
+            await expect(fileSystem.selectDirectory()).resolves.toBeNull();
+
+            expect(fileSystem.directoryHandle()).toBe(handle);
+        });
+
+        it('rejects when the picker fails', async () => {
+            const failure = new DOMException('Must be handling a user gesture.', 'SecurityError');
+            picker.mockRejectedValueOnce(failure);
+
+            await expect(fileSystem.selectDirectory()).rejects.toBe(failure);
+        });
+    });
+
     function pick(folder: FakeFolder): void {
         fileSystem.directoryHandle.set(folder.handle);
     }

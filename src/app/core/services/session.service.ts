@@ -57,10 +57,10 @@ function holdsCacheMetadata(stats: Book['stats']): boolean {
 export type FileSource = 'stored' | 'folder' | 'pickFolder';
 
 /**
- * What {@link SessionService.loadFiles} did: loaded the files, left them because the session it was asked for is no
- * longer current or because the folder was refused, or failed to read or save them.
+ * What {@link SessionService.loadFiles} did: loaded the files, left them because the player closed the picker, because
+ * the session it was asked for is no longer current or because the folder was refused, or failed to read or save them.
  */
-export type FileLoadOutcome = 'loaded' | 'sessionChanged' | 'folderRefused' | 'failed';
+export type FileLoadOutcome = 'loaded' | 'cancelled' | 'sessionChanged' | 'folderRefused' | 'failed';
 
 /** The message telling the user why a folder was refused. */
 const FOLDER_REFUSAL_MESSAGES: Readonly<Record<FolderRefusal, string>> = {
@@ -1124,8 +1124,9 @@ export class SessionService {
      * persists into the active Book, when there is one, so cloud sync sees
      * the load. Callers that re-read files without a real content change (the startup)
      * pass bumpTimestamp=false so sync isn't woken up for nothing.
-     * `'pickFolder'` opens the folder picker at once; reading the files and saving
-     * run once every earlier switch and save has settled.
+     * `'pickFolder'` opens the folder picker at once, and closing it without a
+     * folder changes nothing; reading the files and saving run once every earlier
+     * switch and save has settled.
      *
      * Given `session`, or for `'pickFolder'` the session at the call, the load runs
      * only while that session is still the current one; otherwise it reads and
@@ -1145,7 +1146,7 @@ export class SessionService {
             mark ??= this.mark();
             try {
                 // Before the loading state, so the OS picker isn't competing with a loading indicator.
-                await this.fileSystem.selectDirectory();
+                if (!await this.fileSystem.selectDirectory()) return 'cancelled';
             } catch (e) {
                 console.error(e);
                 this.state.status.set('error');

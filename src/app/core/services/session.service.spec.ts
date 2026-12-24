@@ -159,7 +159,7 @@ describe('SessionService', () => {
         sessionFile.writeSingleFile.mockResolvedValue(undefined);
         sessionFile.deleteSingleFile.mockResolvedValue(undefined);
         collections.exists.mockResolvedValue(true);
-        fileSystem.selectDirectory.mockResolvedValue(undefined);
+        fileSystem.selectDirectory.mockResolvedValue({});
         cacheManager.clearAllServerCaches.mockResolvedValue(0);
         cacheManager.cleanupCache.mockResolvedValue(undefined);
         for (const write of [chatRepo.saveMessages, chatRepo.saveSunkUsage, chatRepo.deleteMessages, chatRepo.deleteSunkUsage]) {
@@ -525,8 +525,18 @@ describe('SessionService', () => {
             expect(writer.write).toHaveBeenLastCalledWith('next', 7, { bumpTimestamp: true, onStale: 'copy' });
         });
 
+        it('changes nothing, the status included, when the player closes the folder picker', async () => {
+            fileSystem.selectDirectory.mockResolvedValueOnce(null);
+
+            await expect(service.loadFiles('pickFolder', true)).resolves.toBe('cancelled');
+
+            expect(state.status()).toBe('idle');
+            expect(sessionFile.loadFilesIntoState).not.toHaveBeenCalled();
+            expect(snackBar.open).not.toHaveBeenCalled();
+        });
+
         it('queues nothing and leaves the error status when the folder picker fails', async () => {
-            fileSystem.selectDirectory.mockRejectedValueOnce(new Error('AbortError'));
+            fileSystem.selectDirectory.mockRejectedValueOnce(new Error('no picker'));
             vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
             await expect(service.loadFiles('pickFolder', true)).resolves.toBe('failed');
@@ -817,14 +827,14 @@ describe('SessionService', () => {
         });
 
         it('reads and writes nothing when another Book is opened while the folder picker is open', async () => {
-            const picked = deferred<void>();
+            const picked = deferred<object>();
             fileSystem.selectDirectory.mockReturnValueOnce(picked.promise);
 
             const loading = service.loadFiles('pickFolder', true);
             await flush();
             await service.loadBook('next', false);
             vi.clearAllMocks();
-            picked.resolve();
+            picked.resolve({});
 
             await expect(loading).resolves.toBe('sessionChanged');
             expect(sessionFile.loadFilesIntoState).not.toHaveBeenCalled();

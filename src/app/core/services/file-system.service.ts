@@ -51,16 +51,16 @@ export class FileSystemService {
     private files = inject(FileRepository);
 
     /**
-     * Prompts the user to select a directory using the File System Access API.
-     * @returns The directory handle of the selected folder.
+     * Opens the folder picker and takes the folder picked. Null, with nothing changed, when the player closes the picker;
+     * rejects when it fails.
      */
-    async selectDirectory(): Promise<FileSystemDirectoryHandle> {
+    async selectDirectory(): Promise<FileSystemDirectoryHandle | null> {
         try {
             const handle = await (window as unknown as FileSystemWindow).showDirectoryPicker();
             this.directoryHandle.set(handle);
             return handle;
         } catch (err) {
-            console.error('Directory selection failed or cancelled', err);
+            if (err instanceof DOMException && err.name === 'AbortError') return null;
             throw err;
         }
     }
