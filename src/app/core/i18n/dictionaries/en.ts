@@ -296,6 +296,7 @@ export const en: TranslationDict = {
         WORLD_LABEL: 'World',
         STATS_LABEL: 'Stats',
         THINKING_MESSAGE: 'Generative AI is thinking...',
+        LIST_SEPARATOR: ', ',
     },
     intent: {
         labels: {
@@ -510,9 +511,10 @@ export const en: TranslationDict = {
         creatingSnapshotMessage: 'Creating snapshot…',
         restoreSnapshotTitle: 'Restore Snapshot',
         restoreSnapshotConfirmBtn: 'Restore',
-        restoreSnapshotBody: 'Restore the snapshot from {{when}} (trigger: {{trigger}})?\n\nThis will:\n  • take a preRestore snapshot of the current cloud first, which you can restore to go back\n  • rewrite the cloud to match the snapshot\n  • make this device the same: books / collections NOT in the snapshot are DELETED here, the others overwritten\n\nA Book deleted here, or overwritten by a version that lacks some of its messages or files, is first kept on this device under "Replaced by sync" (at most {{count}} versions per Book, for {{days}} days). One that cannot be kept stays as it is. Names and collections changed here and not uploaded are not kept.\n\nOther devices take over the restored state on their next sync. One with changes not uploaded yet, with books / collections NOT in the snapshot, or that has not synced since its app was updated, may bring its version back to the cloud. For best results, pause auto-sync or close the app there first. Continue?',
+        restoreSnapshotBody: 'Restore the snapshot from {{when}} (trigger: {{trigger}})?\n\nThis will:\n  • take a preRestore snapshot of the current cloud first, which you can restore to go back\n  • rewrite the cloud to match the snapshot\n  • replace the books / collections here with the snapshot\'s versions; those the snapshot does not have stay, those it records as deleted are DELETED here\n\nA Book deleted here, or overwritten by a version that lacks some of its messages or files, is first kept on this device under "Replaced by sync" (at most {{count}} versions per Book, for {{days}} days). One that cannot be kept stays as it is. Names and collections changed here and not uploaded are not kept.\n\nBooks / collections that stay here go back to the cloud with the next sync that uploads. Other devices take over the restored state on their next sync. One with changes not uploaded yet, with books / collections NOT in the snapshot, or that has not synced since its app was updated, may bring its version back to the cloud. For best results, pause auto-sync or close the app there first. Continue?',
         restoringMessage: 'Restoring snapshot…',
         snapshotRestoredMessage: 'Snapshot restored, on the cloud and on this device. Books that lost messages or files here are under "Replaced by sync". Other devices: please trigger Sync All or restart the app to pick up the change.',
+        restoreKeptHere: '{{count}} Book(s) here are not in the snapshot and stay: {{names}}.',
         deleteSnapshotTitle: 'Delete Snapshot',
         deleteSnapshotBody: 'Delete the snapshot from {{when}} (trigger: {{trigger}})? This cannot be undone.',
         backupsTab: 'Replaced by sync',

@@ -59,6 +59,11 @@ export interface SyncReport {
 export interface ForcePushReport { uploaded: number; deletedRemote: number; errors: SyncError[]; }
 export interface ForcePullReport { downloaded: number; deletedLocal: number; errors: SyncError[]; }
 
+export interface RestoreReport extends ForcePullReport {
+    /** The names of the Books that stay on this device because the snapshot does not have them, the last played first. */
+    readonly keptHere: readonly string[];
+}
+
 export interface Tombstone {
     id: string;
     /**

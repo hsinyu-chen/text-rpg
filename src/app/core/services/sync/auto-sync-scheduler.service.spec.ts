@@ -86,6 +86,7 @@ describe('AutoSyncScheduler and SyncService', () => {
                         }),
                         forcePushAll: (to: SyncBackend) => reach(`${to.id} force push`, { errors: [] }),
                         forcePullAll: (to: SyncBackend) => reach(`${to.id} force pull`, { report: { errors: [] }, activeBookGone: false, activeBookOverwritten: false }),
+                        pullRestored: (to: SyncBackend) => reach(`${to.id} restore`, { report: { errors: [], keptHere: [] }, activeBookGone: false, activeBookOverwritten: false }),
                     },
                 },
                 { provide: SyncConflictResolver, useValue: { resolve: async () => undefined } },
@@ -226,7 +227,7 @@ describe('AutoSyncScheduler and SyncService', () => {
             await restored;
             await settle();
 
-            expect(runs).toEqual(['file two-way', 'file force pull']);
+            expect(runs).toEqual(['file two-way', 'file restore']);
         });
 
         it('drops a sync triggered while the restore runs, and runs the next one', async () => {
@@ -239,11 +240,11 @@ describe('AutoSyncScheduler and SyncService', () => {
             release();
             await restored;
             await settle();
-            expect(runs).toEqual(['file force pull']);
+            expect(runs).toEqual(['file restore']);
 
             scheduler.schedule(true);
             await settle();
-            expect(runs).toEqual(['file force pull', 'file push-only']);
+            expect(runs).toEqual(['file restore', 'file push-only']);
         });
 
         it('drops the sync of a save made before the restore, its wait ending after it', async () => {
@@ -253,7 +254,7 @@ describe('AutoSyncScheduler and SyncService', () => {
 
             await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
 
-            expect(runs).toEqual(['file force pull']);
+            expect(runs).toEqual(['file restore']);
         });
 
         it('leaves a flush after the restore nothing to run from a save made before it', async () => {
@@ -263,25 +264,25 @@ describe('AutoSyncScheduler and SyncService', () => {
             scheduler.flush();
             await settle();
 
-            expect(runs).toEqual(['file force pull']);
+            expect(runs).toEqual(['file restore']);
         });
     });
 
     it.each<[string, () => Promise<unknown>]>([
-        ['a restore', () => sync.restoreSnapshot('snap-1', { skipPreRestoreSnapshot: true })],
-        ['a force pull', () => sync.forcePullAll({ skipSnapshot: true })],
-    ])('%s leaves no sync behind for the save of the open Book it starts with, and the next save has one', async (_what, start) => {
+        ['restore', () => sync.restoreSnapshot('snap-1', { skipPreRestoreSnapshot: true })],
+        ['force pull', () => sync.forcePullAll({ skipSnapshot: true })],
+    ])('a %s leaves no sync behind for the save of the open Book it starts with, and the next save has one', async (what, start) => {
         vi.useFakeTimers();
         await start();
         expect(lastSavedAt()).toBeGreaterThan(0);
 
         await vi.advanceTimersByTimeAsync(2 * DEBOUNCE_MS);
-        expect(runs).toEqual(['file force pull']);
+        expect(runs).toEqual([`file ${what}`]);
 
         lastSavedAt.set(Date.now());
         TestBed.tick();
         await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
-        expect(runs).toEqual(['file force pull', 'file push-only']);
+        expect(runs).toEqual([`file ${what}`, 'file push-only']);
     });
 
     describe('the wait after a save', () => {

@@ -42,7 +42,7 @@ export class SnapshotPreOpError extends Error {
  *
  * The `restoreSnapshot` orchestrator stays on SyncService — it spans the
  * snapshot subsystem AND the sync state machine (the exclusive
- * slot, scheduler.cancel, post-restore force-pull), so splitting it here
+ * slot, scheduler.cancel, post-restore pull), so splitting it here
  * would just push the entanglement back via callbacks.
  */
 @Injectable({ providedIn: 'root' })

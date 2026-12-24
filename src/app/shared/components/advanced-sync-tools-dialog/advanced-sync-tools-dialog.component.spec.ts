@@ -95,7 +95,7 @@ describe('AdvancedSyncToolsDialogComponent', () => {
         });
 
         it('says it is done and lists the versions it replaced', async () => {
-            sync[method].mockResolvedValue({ downloaded: 2, deletedLocal: 1, errors: [] });
+            sync[method].mockResolvedValue({ downloaded: 2, deletedLocal: 1, errors: [], keptHere: [] });
             const dialog = await open(BACKUPS_TAB);
             backups.list.mockResolvedValue([ENTRIES[1]]);
 
@@ -104,12 +104,14 @@ describe('AdvancedSyncToolsDialogComponent', () => {
 
             expect(confirm.mock.calls[0][0]).toContain('(at most 3 versions per Book, for 14 days)');
             expect(snackBar.open).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(done), expect.any(String), { duration: expect.any(Number) });
+            expect(snackBar.open.mock.calls[0][2].duration).toBeGreaterThan(0);
+            expect(snackBar.open.mock.calls[0][0]).not.toContain('not in the snapshot');
             expect(overlay.textContent).toContain('1 version(s)');
         });
 
         it('cannot be closed until it is done', async () => {
             let end!: () => void;
-            sync[method].mockReturnValue(new Promise(resolve => { end = () => resolve({ downloaded: 0, deletedLocal: 0, errors: [] }); }));
+            sync[method].mockReturnValue(new Promise(resolve => { end = () => resolve({ downloaded: 0, deletedLocal: 0, errors: [], keptHere: [] }); }));
             const dialog = await open();
             const closable = () => [!dialog.dialogRef.disableClose, !overlay.querySelector<HTMLButtonElement>('mat-dialog-actions button')!.disabled];
             expect(closable()).toEqual([true, true]);
@@ -126,7 +128,7 @@ describe('AdvancedSyncToolsDialogComponent', () => {
 
         it('tells of the Books it left as an error, with what it did', async () => {
             const errors: SyncError[] = [{ resource: 'book', id: 'b1', op: 'download', message: 'full' }];
-            sync[method].mockResolvedValue({ downloaded: 2, deletedLocal: 1, errors });
+            sync[method].mockResolvedValue({ downloaded: 2, deletedLocal: 1, errors, keptHere: [] });
             const dialog = await open();
             // A later message would replace this one.
             listSnapshots.mockRejectedValue(new Error('offline'));
@@ -148,6 +150,34 @@ describe('AdvancedSyncToolsDialogComponent', () => {
 
             expect(snackBar.open).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('offline'), expect.any(String), { panelClass: ['snackbar-error'] });
             expect(overlay.textContent).toContain('1 version(s)');
+        });
+    });
+
+    describe('a restore that leaves Books the snapshot does not have', () => {
+        const ERRORS: SyncError[] = [{ resource: 'book', id: 'b1', op: 'download', message: 'full' }];
+
+        beforeEach(() => { confirm.mockResolvedValue(true); });
+
+        it.each<[string, SyncError[], string, object]>([
+            ['done', [], 'to pick up the change.', { duration: 0 }],
+            ['with errors', ERRORS, 'to pick up the change.', { panelClass: ['snackbar-error'] }],
+        ])('names them after its message, which stays until it is closed: %s', async (_how, errors, end, config) => {
+            vi.spyOn(console, 'error').mockImplementation(() => undefined);
+            sync.restoreSnapshot.mockResolvedValue({ downloaded: 2, deletedLocal: 0, errors, keptHere: ['Act 2', 'Act 1'] });
+
+            await (await open()).restore(SNAPSHOT);
+
+            expect(snackBar.open).toHaveBeenCalledExactlyOnceWith(
+                expect.stringContaining(`${end} 2 Book(s) here are not in the snapshot and stay: Act 2, Act 1.`), expect.any(String), config,
+            );
+        });
+
+        it('names the first five of more, and tells how many there are', async () => {
+            sync.restoreSnapshot.mockResolvedValue({ downloaded: 0, deletedLocal: 0, errors: [], keptHere: ['1', '2', '3', '4', '5', '6'] });
+
+            await (await open()).restore(SNAPSHOT);
+
+            expect(snackBar.open.mock.calls[0][0]).toContain(' 6 Book(s) here are not in the snapshot and stay: 1, 2, 3, 4, 5, ….');
         });
     });
 

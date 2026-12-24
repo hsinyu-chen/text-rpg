@@ -2,7 +2,7 @@ import { Injectable, inject } from '@angular/core';
 import { Book, ROOT_COLLECTION_ID } from '@app/core/models/types';
 import {
     SyncBackend, SyncResource, SnapshotLocalPayload, SyncDirection, SyncError,
-    SyncReport, ForcePushReport, ForcePullReport, RemoteEntry
+    SyncReport, ForcePushReport, ForcePullReport, RestoreReport, RemoteEntry
 } from './sync.types';
 import { BookRepository } from '../storage/book.repository';
 import { errMsg } from './error.util';
@@ -57,10 +57,25 @@ export async function writeToCloud(
     baseline?.set(entity.id, baselineOf(entity as Book, lastActiveAt));
 }
 
-export interface ForcePullResult {
-    report: ForcePullReport;
-    activeBookGone: boolean;
-    activeBookOverwritten: boolean;
+export interface PullResult<R extends ForcePullReport> {
+    readonly report: R;
+    readonly activeBookGone: boolean;
+    readonly activeBookOverwritten: boolean;
+}
+
+/** What {@link SyncReconciler.pullOver} did, and what it found. */
+interface PulledOver {
+    readonly report: ForcePullReport;
+    readonly activeBookOverwritten: boolean;
+    readonly remoteBookIds: ReadonlySet<string>;
+    /** What the cloud does not have. */
+    readonly onlyHere: Readonly<Record<SyncResource, readonly SyncEntity[]>>;
+}
+
+type PendingDeletions = Readonly<Record<SyncResource, readonly PendingDeletion[]>>;
+
+function idsOf(entities: readonly SyncEntity[]): string[] {
+    return entities.map(e => e.id);
 }
 
 const RESOURCES: readonly SyncResource[] = ['collection', 'book'] as const;
@@ -197,26 +212,59 @@ export class SyncReconciler {
     }
 
     /**
-     * Makes this device hold what the cloud holds. A Book here is replaced only once it is kept, when the cloud's version
-     * lacks a part of it, and deleted only once it is kept; one that is not kept, or that changed since, stays as it is
-     * and is an error in the report.
+     * Makes this device hold what the cloud holds, and nothing else: {@link pullOver}, then {@link deleteHere} for what
+     * only this device has. Once the Books are pulled, `baseline` forgets those the cloud does not have.
+     */
+    async forcePullAll(backend: SyncBackend, activeBookId: string | null, baseline: SyncBaseline): Promise<PullResult<ForcePullReport>> {
+        const pending = this.pendingDeletions();
+        const { report, activeBookOverwritten, remoteBookIds, onlyHere } = await this.pullOver(backend, activeBookId, baseline);
+        baseline.retainOnly(remoteBookIds);
+        const activeBookGone = await this.deleteHere(idsOf(onlyHere.collection), idsOf(onlyHere.book), activeBookId, report, pending);
+        return { report, activeBookGone, activeBookOverwritten };
+    }
+
+    /**
+     * Takes over a cloud that was just restored from a snapshot: {@link pullOver}, then {@link deleteHere} for what the
+     * cloud records as deleted. Everything else only this device has stays, a Book with its baseline, as in a sync.
+     */
+    async pullRestored(backend: SyncBackend, activeBookId: string | null, baseline: SyncBaseline): Promise<PullResult<RestoreReport>> {
+        const pending = this.pendingDeletions();
+        // Before anything here changes: without them nothing tells what is to go.
+        const deletedIds = async (resource: SyncResource) => new Set((await backend.listTombstones(resource)).map(t => t.id));
+        const deletedCollections = await deletedIds('collection');
+        const deletedBooks = await deletedIds('book');
+
+        const { report, activeBookOverwritten, remoteBookIds, onlyHere } = await this.pullOver(backend, activeBookId, baseline);
+        const { timestampOf } = this.adapters.get('book');
+        const kept = onlyHere.book.filter(b => !deletedBooks.has(b.id)).sort((a, b) => timestampOf(b) - timestampOf(a));
+        baseline.retainOnly(new Set([...remoteBookIds, ...idsOf(kept)]));
+        const activeBookGone = await this.deleteHere(
+            idsOf(onlyHere.collection).filter(id => deletedCollections.has(id)),
+            idsOf(onlyHere.book).filter(id => deletedBooks.has(id)),
+            activeBookId, report, pending,
+        );
+        return { report: { ...report, keptHere: kept.map(b => b.name) }, activeBookGone, activeBookOverwritten };
+    }
+
+    /**
+     * Writes every version in the cloud over the one here. A Book is replaced only once it is kept, when the cloud's version
+     * lacks a part of it; one that is not kept, or that changed since, stays as it is and is an error in the report.
      *
      * Records each Book it downloads in `baseline`, and each one it leaves for the next sync to download
-     * ({@link UNSEEN_REMOTE}); one whose version here it changes is no longer matched at any other location. Once the Books
-     * are pulled, forgets the Books the cloud does not have. A list that fails leaves `baseline` as it was.
+     * ({@link UNSEEN_REMOTE}); one whose version here it changes is no longer matched at any other location. What `baseline`
+     * forgets is up to the caller. A list that fails leaves `baseline` as it was.
      */
-    async forcePullAll(backend: SyncBackend, activeBookId: string | null, baseline: SyncBaseline): Promise<ForcePullResult> {
+    private async pullOver(backend: SyncBackend, activeBookId: string | null, baseline: SyncBaseline): Promise<PulledOver> {
         const report: ForcePullReport = { downloaded: 0, deletedLocal: 0, errors: [] };
-        const onlyHere: Record<SyncResource, string[]> = { collection: [], book: [] };
-        const pending = this.pendingDeletions();
-        let activeBookGone = false;
+        const onlyHere: Record<SyncResource, SyncEntity[]> = { collection: [], book: [] };
+        let remoteBookIds: ReadonlySet<string> = new Set();
         let activeBookOverwritten = false;
 
         for (const resource of RESOURCES) {
             const adapter = this.adapters.get(resource);
             const remoteList = await backend.list(resource);
             const remoteIds = new Set(remoteList.map(r => r.id));
-            onlyHere[resource] = (await adapter.list()).map(l => l.id).filter(id => !remoteIds.has(id));
+            onlyHere[resource] = (await adapter.list()).filter(l => !remoteIds.has(l.id));
 
             for (const { id, lastActiveAt } of remoteList) {
                 try {
@@ -237,31 +285,42 @@ export class SyncReconciler {
                     if (resource === 'book' && !(e instanceof UnusableBodyError)) await this.leaveToNextSync(id, baseline);
                 }
             }
-            if (resource === 'book') baseline.retainOnly(remoteIds);
+            if (resource === 'book') remoteBookIds = remoteIds;
         }
+        return { report, activeBookOverwritten, remoteBookIds, onlyHere };
+    }
 
-        for (const id of onlyHere.book) {
+    /**
+     * Ends a pull: deletes `bookIds` here, each once it is kept, and those of `collectionIds` no Book is in, and drops
+     * `pending`, the deletions waiting as the pull began. A Book that is not kept, or that changed since, stays as it is
+     * and is an error in `report`. Resolves whether the Book `activeBookId` is gone.
+     */
+    private async deleteHere(
+        collectionIds: readonly string[], bookIds: readonly string[], activeBookId: string | null, report: ForcePullReport, pending: PendingDeletions,
+    ): Promise<boolean> {
+        let activeBookGone = false;
+        for (const id of bookIds) {
             if (await this.removeOnlyHere('book', id, report) && id === activeBookId) activeBookGone = true;
         }
         // After the Books: one that stays keeps its Collection. The root one is not in every cloud.
         const inUse = new Set([ROOT_COLLECTION_ID, ...(await this.adapters.get('book').list() as Book[]).map(b => b.collectionId)]);
-        for (const id of onlyHere.collection) if (!inUse.has(id)) await this.removeOnlyHere('collection', id, report);
+        for (const id of collectionIds) if (!inUse.has(id)) await this.removeOnlyHere('collection', id, report);
 
         this.settleAll(pending);
 
-        return { report, activeBookGone, activeBookOverwritten };
+        return activeBookGone;
     }
 
-    /** The deletions waiting now: a forced push or pull makes both sides the same whatever they say, and drops them once it is done. */
-    private pendingDeletions(): Record<SyncResource, PendingDeletion[]> {
+    /** The deletions waiting now: a forced push or pull and the pull of a restore go before them, and drop them once done. */
+    private pendingDeletions(): PendingDeletions {
         return { collection: this.tombstones.read('collection'), book: this.tombstones.read('book') };
     }
 
-    private settleAll(pending: Record<SyncResource, PendingDeletion[]>): void {
+    private settleAll(pending: PendingDeletions): void {
         for (const resource of RESOURCES) this.tombstones.settle(resource, pending[resource]);
     }
 
-    /** Deletes what a force pull found only on this device; resolves whether it is gone, the report telling of a failure. */
+    /** Deletes what a pull found only on this device; resolves whether it is gone, the report telling of a failure. */
     private async removeOnlyHere(resource: SyncResource, id: string, report: ForcePullReport): Promise<boolean> {
         try {
             const stored = await this.storedTime(resource, id);

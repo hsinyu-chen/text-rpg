@@ -20,6 +20,8 @@ import { GameStateService } from '@app/core/services/game-state.service';
 import { SaveNameDialogComponent, SaveNameDialogData } from '../save-name-dialog/save-name-dialog.component';
 import { I18nService, TranslatePipe } from '@app/core/i18n';
 
+const MAX_KEPT_NAMES = 5;
+
 @Component({
     selector: 'app-advanced-sync-tools-dialog',
     standalone: true,
@@ -293,19 +295,19 @@ export class AdvancedSyncToolsDialogComponent {
             if (report.errors.length > 0) {
                 console.error('[AdvancedSyncTools] restoreSnapshot errors:', report.errors);
                 this.snackBar.open(
-                    this.t('restoreErrorSummary', {
+                    this.withKeptHere(this.t('restoreErrorSummary', {
                         count: report.errors.length,
                         downloaded: report.downloaded,
                         deletedLocal: report.deletedLocal,
-                    }),
+                    }), report.keptHere),
                     this.i18n.translate('ui.CLOSE'),
                     { panelClass: ['snackbar-error'] }
                 );
             } else {
                 this.snackBar.open(
-                    this.t('snapshotRestoredMessage'),
+                    this.withKeptHere(this.t('snapshotRestoredMessage'), report.keptHere),
                     this.i18n.translate('ui.CLOSE'),
-                    { duration: 8000 }
+                    { duration: report.keptHere.length > 0 ? 0 : 8000 }
                 );
             }
         } catch (e) {
@@ -324,6 +326,13 @@ export class AdvancedSyncToolsDialogComponent {
                 panelClass: ['snackbar-error']
             });
         }
+    }
+
+    /** `message`, followed by which Books a restore left on this device, if any. */
+    private withKeptHere(message: string, names: readonly string[]): string {
+        if (names.length === 0) return message;
+        const shown = [...names.slice(0, MAX_KEPT_NAMES), ...(names.length > MAX_KEPT_NAMES ? ['…'] : [])];
+        return `${message} ${this.t('restoreKeptHere', { count: names.length, names: shown.join(this.i18n.translate('ui.LIST_SEPARATOR')) })}`;
     }
 
     async deleteOne(s: SnapshotMeta) {

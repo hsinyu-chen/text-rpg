@@ -42,7 +42,7 @@ import { SyncBaselineStore, type BookBaseline, type SyncBaseline } from '../serv
 import { SyncConflictResolver } from '../services/sync/sync-conflict-resolver.service';
 import { SyncReconciler, type ReconcileResult } from '../services/sync/sync-reconciler.service';
 import { SyncService } from '../services/sync/sync.service';
-import type { SyncBackend, SyncBackendId, SyncConflict, SyncDirection, SyncReport } from '../services/sync/sync.types';
+import type { SyncBackend, SyncBackendId, SyncConflict, SyncDirection, SyncReport, SyncResource } from '../services/sync/sync.types';
 import { SyncTombstoneTracker } from '../services/sync/tombstone-tracker.service';
 import { InMemoryKVStore } from './in-memory-kv-store';
 
@@ -123,6 +123,11 @@ export class FakeBlobStore implements BlobStore {
 
     books(): Book[] {
         return [...this.files].filter(([path]) => path.startsWith('books/')).map(([, file]) => JSON.parse(file.text) as Book);
+    }
+
+    /** Has the Book, or the Collection, `id` deleted at `deletedAt` by another device. */
+    putTombstone(id: string, deletedAt: number, resource: SyncResource = 'book'): void {
+        this.files.set(SLASH_TOMBSTONE_LAYOUT.pathFor(resource, id, deletedAt), { text: '', meta: {}, modifiedAt: Date.now() });
     }
 
     collection(id: string): Collection | undefined {

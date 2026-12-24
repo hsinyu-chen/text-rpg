@@ -296,6 +296,7 @@ export const zhTW: TranslationDict = {
         WORLD_LABEL: '世界',
         STATS_LABEL: '數值',
         THINKING_MESSAGE: '生成式 AI 思考中…',
+        LIST_SEPARATOR: '、',
     },
     intent: {
         labels: {
@@ -510,9 +511,10 @@ export const zhTW: TranslationDict = {
         creatingSnapshotMessage: '正在建立快照…',
         restoreSnapshotTitle: '還原快照',
         restoreSnapshotConfirmBtn: '還原',
-        restoreSnapshotBody: '還原 {{when}} 的快照（trigger：{{trigger}}）？\n\n這個動作會：\n  • 先對目前雲端做一份 preRestore 快照，想回復時可以還原它\n  • 把雲端改寫成與快照相同\n  • 把這台裝置也變成一樣：不在快照裡的書／分類會被「刪除」，其餘會被覆蓋\n\n在這台被刪除的書，或快照版本缺少其中部分訊息或檔案的書，會先留在這台的「被同步取代的版本」（每本最多 {{count}} 份，保留 {{days}} 天）；留不住的書維持原樣。在這台改過、還沒上傳的書名與分類不會留。\n\n其他裝置下次同步時會套用還原後的內容；有變更還沒上傳、有書／分類不在快照裡，或 App 更新後還沒同步過的裝置，可能又把自己的版本帶回雲端。建議先在其他裝置暫停自動同步或關閉 App，再繼續。要繼續嗎？',
+        restoreSnapshotBody: '還原 {{when}} 的快照（trigger：{{trigger}}）？\n\n這個動作會：\n  • 先對目前雲端做一份 preRestore 快照，想回復時可以還原它\n  • 把雲端改寫成與快照相同\n  • 把這台裝置上快照裡有的書／分類換成快照的版本；快照裡沒有的留著不動；快照記著已經刪除的會「刪除」\n\n在這台被刪除的書，或快照版本缺少其中部分訊息或檔案的書，會先留在這台的「被同步取代的版本」（每本最多 {{count}} 份，保留 {{days}} 天）；留不住的書維持原樣。在這台改過、還沒上傳的書名與分類不會留。\n\n留在這台的書／分類，之後會上傳的同步會再放回雲端。其他裝置下次同步時會套用還原後的內容；有變更還沒上傳、有書／分類不在快照裡，或 App 更新後還沒同步過的裝置，可能又把自己的版本帶回雲端。建議先在其他裝置暫停自動同步或關閉 App，再繼續。要繼續嗎？',
         restoringMessage: '正在還原快照…',
         snapshotRestoredMessage: '快照已還原到雲端與這台裝置。在這台少掉訊息或檔案的書，可在「被同步取代的版本」找回。其他裝置：請觸發「全部同步」或重啟 App 以套用變更。',
+        restoreKeptHere: '這台有 {{count}} 本書不在快照裡，都留著：{{names}}。',
         deleteSnapshotTitle: '刪除快照',
         deleteSnapshotBody: '刪除 {{when}} 的快照（trigger：{{trigger}}）？此動作無法還原。',
         backupsTab: '被同步取代的版本',

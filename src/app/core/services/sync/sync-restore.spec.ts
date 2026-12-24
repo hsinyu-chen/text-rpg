@@ -36,10 +36,22 @@ describe('Restoring a snapshot and forcing a pull', () => {
     };
     const cannotKeep = (device: SyncDevice) => vi.spyOn(device.kept, 'set').mockImplementation(() => { throw new Error('full'); });
 
-    describe.each<[string, (device: SyncDevice) => Promise<ForcePullReport>]>([
-        ['a restore', device => device.act(() => device.sync.restoreSnapshot(snapshot))],
-        ['a force pull', device => device.act(() => device.sync.forcePullAll())],
-    ])('%s', (_what, run) => {
+    const restore = (device: SyncDevice, id = snapshot) => device.act(() => device.sync.restoreSnapshot(id));
+
+    /** Has the snapshot record the Book `only` and the Collections `mine` and `unused` as deleted. */
+    const recordDeletions = async () => {
+        cloud.putTombstone('only', 1);
+        for (const id of ['mine', 'unused']) cloud.putTombstone(id, 1, 'collection');
+        snapshot = await a.snapshot();
+        world.tick();
+    };
+
+    describe.each<[string, boolean, (device: SyncDevice) => Promise<ForcePullReport>]>([
+        ['a restore, the snapshot recording what is only here as deleted,', true, device => restore(device)],
+        ['a force pull', false, device => device.act(() => device.sync.forcePullAll())],
+    ])('%s', (_what, restores, run) => {
+        beforeEach(async () => { if (restores) await recordDeletions(); });
+
         it('leaves a turn not uploaded, a Book only here and what the open Book holds unsaved among the kept versions', async () => {
             await a.play('X', 'unsent');
             await a.create('only', ['only here']);
@@ -132,6 +144,17 @@ describe('Restoring a snapshot and forcing a pull', () => {
             expect([a.texts('X'), a.copies()]).toEqual([['first', 'kb'], []]);
         });
 
+        it('brings back a Book whose deletion was waiting, for the next sync to leave', async () => {
+            await a.remove('X');
+
+            await run(a);
+            expect([a.texts('X'), a.pending.read('book')]).toEqual([['first', 'kb'], []]);
+
+            world.tick();
+            await a.runSync();
+            expect([a.texts('X'), textsOf(cloud.book('X')!)]).toEqual([['first', 'kb'], ['first', 'kb']]);
+        });
+
         it('keeps no version of a Book that is the same in the cloud', async () => {
             await a.open('X');
 
@@ -208,10 +231,14 @@ describe('Restoring a snapshot and forcing a pull', () => {
                 await a.runSync(direction);
 
                 const pulled = direction !== 'push-only';
+                const deleted = restores && pulled;
                 expect(a.texts('X')).toEqual(pulled ? ['first', 'kb'] : ['first', 'unsent', 'kb']);
-                expect(keptBy(a)).toEqual(pulled ? [['X', ['first', 'unsent', 'kb']]] : []);
+                expect(keptBy(a)).toHaveLength(Number(pulled) + Number(deleted));
+                if (pulled) expect(keptBy(a)).toContainEqual(['X', ['first', 'unsent', 'kb']]);
+                if (deleted) expect(keptBy(a)).toContainEqual(['only', ['only here', 'kb']]);
                 expect(textsOf(cloud.book('X')!)).toEqual(['first', 'kb']);
-                expect([a.texts('only'), cloud.book('only') !== undefined]).toEqual([['only here', 'kb'], direction !== 'pull-only']);
+                expect(a.books.has('only') ? a.texts('only') : null).toEqual(deleted ? null : ['only here', 'kb']);
+                expect(cloud.book('only') !== undefined).toBe(!deleted && direction !== 'pull-only');
             });
 
             it.each(DIRECTIONS)('has a turn played before the next sync judged by what both versions hold, %s', async direction => {
@@ -239,7 +266,7 @@ describe('Restoring a snapshot and forcing a pull', () => {
             expect(a.texts('X')).toEqual(['first', 'unsent', 'stopped', 'kb']);
         });
 
-        it('keeps, and removes, the copy made of an open Book that had not taken the newer version downloaded', async () => {
+        it('goes on in the copy made of an open Book that had not taken the newer version downloaded, or keeps and removes it', async () => {
             await a.open('X');
             await b.play('X', 'b2');
             await b.runSync();
@@ -249,10 +276,11 @@ describe('Restoring a snapshot and forcing a pull', () => {
 
             await run(a);
 
-            expect([...a.books.keys()]).toEqual(['X']);
-            expect(a.session.currentBookId()).toBe('X');
-            expect(keptBy(a).map(([, texts]) => texts)).toContainEqual(['first', 'mine', 'kb']);
-            expect([...a.kept.values()].map(k => k.name)).toContain('X (copy)');
+            const copies = a.copies();
+            expect(copies.map(textsOf)).toEqual(restores ? [['first', 'mine', 'kb']] : []);
+            expect([...a.books.keys()]).toEqual(['X', ...copies.map(copy => copy.id)]);
+            expect(a.session.currentBookId()).toBe(restores ? copies[0].id : 'X');
+            expect([...a.kept.values()].filter(k => k.name === 'X (copy)').map(k => textsOf(k.book))).toEqual(restores ? [] : [['first', 'mine', 'kb']]);
             expect(missing('mine')).toEqual([]);
         });
 
@@ -263,6 +291,136 @@ describe('Restoring a snapshot and forcing a pull', () => {
 
             expect(a.texts('X')).toEqual(['first', 'kb']);
             expect([...a.kept.values()].map(k => k.book.messages.length)).toEqual([2]);
+        });
+    });
+
+    describe('a restore of a snapshot that does not have what is here', () => {
+        beforeEach(async () => {
+            await a.create('synced', ['s1', 's2']);
+            for (const device of [a, b]) await device.runSync();
+            world.tick();
+        });
+
+        it.each(DIRECTIONS)('leaves the Books, the open one open, and the next sync puts them back in the cloud where it uploads, %s', async direction => {
+            await a.create('never', ['n']);
+            await a.open('never');
+            a.type('stopped');
+            world.tick();
+            const known = a.baseline('synced');
+
+            const report = await restore(a);
+
+            const left = { X: ['first', 'kb'], synced: ['s1', 's2', 'kb'], never: ['n', 'stopped', 'kb'] };
+            const here = () => Object.fromEntries([...a.books.keys()].map(id => [id, a.texts(id)]));
+            expect(report).toEqual({ downloaded: 1, deletedLocal: 0, errors: [], keptHere: ['never', 'synced'] });
+            expect([here(), a.kept.size, a.session.currentBookId()]).toEqual([left, 0, 'never']);
+            expect(cloud.books().map(book => book.id)).toEqual(['X']);
+            expect([known, a.baseline('synced')]).toEqual([expect.anything(), known]);
+
+            world.tick();
+            await a.runSync(direction);
+
+            expect([here(), a.kept.size, a.session.currentBookId()]).toEqual([left, 0, 'never']);
+            expect(cloud.books().map(book => book.id).sort()).toEqual(direction === 'pull-only' ? ['X'] : ['X', 'never', 'synced']);
+        });
+
+        it('names the Books that stay from the last played to the first', async () => {
+            await a.create('second', ['2']);
+            await a.rename('second', 'Second');
+            world.tick();
+            await a.create('third', ['3']);
+            world.tick();
+            await a.play('synced', 's3');
+            world.tick();
+
+            expect((await restore(a)).keptHere).toEqual(['synced', 'third', 'Second']);
+        });
+
+        it.each<[string, (device: SyncDevice) => Promise<void>, string[]]>([
+            ['rewound', device => device.rewind('synced'), ['s1', 'kb']],
+            ['regenerated', device => device.regenerate('synced', 's2 anew'), ['s1', 's2 anew', 'kb']],
+        ])('has a Book that another device uploaded first and that is %s here after it go up as one version', async (_what, change, texts) => {
+            await restore(a);
+            world.tick();
+            await b.runSync();
+            world.tick();
+            await change(a);
+
+            for (const device of [a, b]) {
+                world.tick();
+                await device.runSync();
+            }
+
+            expect([a.texts('synced'), b.texts('synced'), textsOf(cloud.book('synced')!)]).toEqual([texts, texts, texts]);
+            expect([a, b].flatMap(device => device.copies())).toEqual([]);
+        });
+
+        it('leaves a Collection without Books, and the next sync puts it back in the cloud', async () => {
+            await a.nameCollection('empty', 'Empty');
+            await a.runSync();
+            world.tick();
+
+            await restore(a);
+            expect([a.collections.has('empty'), cloud.collection('empty')]).toEqual([true, undefined]);
+
+            await a.runSync();
+            expect([a.collections.has('empty'), cloud.collection('empty')?.name]).toEqual([true, 'Empty']);
+        });
+    });
+
+    describe('a restore of a snapshot that records a deletion', () => {
+        it.each(DIRECTIONS)('deletes the Book, open and whatever its time, once it is kept, and the next sync leaves it deleted, %s', async direction => {
+            await a.create('gone', ['g']);
+            await a.runSync();
+            world.tick();
+            const before = await a.snapshot();
+            await a.remove('gone');
+            await a.runSync();
+            world.tick();
+            const after = await a.snapshot();
+            world.tick();
+            await restore(a, before);
+            expect(a.texts('gone')).toEqual(['g', 'kb']);
+            a.put({ ...a.book('gone'), lastActiveAt: a.book('gone').lastActiveAt + 60_000 });
+            await a.create('stays', ['s']);
+            await a.open('gone');
+            world.tick();
+
+            const report = await restore(a, after);
+
+            expect(report).toMatchObject({ deletedLocal: 1, errors: [], keptHere: ['stays'] });
+            expect([[...a.books.keys()].sort(), keptBy(a)]).toEqual([['X', 'stays'], [['gone', ['g', 'kb']]]]);
+            expect(a.books.has(a.session.currentBookId()!)).toBe(true);
+
+            world.tick();
+            await a.runSync(direction);
+            expect([a.books.has('gone'), cloud.book('gone')]).toEqual([false, undefined]);
+        });
+
+        it('names a Book it could not delete as an error only', async () => {
+            await recordDeletions();
+            await a.create('only', ['only here']);
+            await a.create('stays', ['s']);
+            world.tick();
+            cannotKeep(a);
+
+            expect(await restore(a)).toMatchObject({ deletedLocal: 0, errors: [{ resource: 'book', id: 'only', op: 'delete' }], keptHere: ['stays'] });
+            expect(a.texts('only')).toEqual(['only here', 'kb']);
+        });
+
+        it('leaves a Collection that a Book that stays is in to the next sync, which leaves the Book', async () => {
+            await recordDeletions();
+            await a.create('stays', ['s']);
+            await a.move('stays', 'mine');
+            await a.nameCollection('unused', 'Unused');
+            world.tick();
+
+            await restore(a);
+            expect([[...a.collections.keys()], a.book('stays').collectionId]).toEqual([['mine'], 'mine']);
+
+            world.tick();
+            await a.runSync();
+            expect([[...a.collections.keys()], a.texts('stays'), a.book('stays').collectionId]).toEqual([[], ['s', 'kb'], 'mine']);
         });
     });
 

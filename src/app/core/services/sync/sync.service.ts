@@ -5,14 +5,14 @@ import { CollectionService } from '../collection.service';
 import { GameStateService } from '../game-state.service';
 import {
     AutoSyncMode, SyncBackendId, SyncDirection,
-    SyncReport, ForcePushReport, ForcePullReport
+    SyncReport, ForcePushReport, ForcePullReport, RestoreReport
 } from './sync.types';
 import { PromptCloudSyncService } from './prompt-cloud-sync.service';
 import { SnapshotService } from './snapshot.service';
 import { SyncBackendResolver } from './sync-backend-resolver.service';
 import { AutoSyncNoticeService, type SyncRoute } from './auto-sync-notice.service';
 import { AutoSyncScheduler } from './auto-sync-scheduler.service';
-import { SyncReconciler } from './sync-reconciler.service';
+import { SyncReconciler, type PullResult } from './sync-reconciler.service';
 import { SyncBaselineStore } from './sync-baseline.store';
 import { SyncConflictResolver } from './sync-conflict-resolver.service';
 import { BookBackupService } from './book-backup.service';
@@ -69,7 +69,7 @@ export class SyncService {
      */
     remoteUpdateAvailable = signal<RemoteUpdateAvailable | null>(null);
 
-    /** The open Book a sync or a force pull deleted and the session has not left yet, being in use: a later sync has it leave. */
+    /** The open Book a sync, a force pull or a restore deleted and the session has not left yet, being in use: a later sync has it leave. */
     private heldDeletion: string | null = null;
 
     private inFlight: { readonly run: ExclusiveRun; readonly promise: Promise<unknown> } | null = null;
@@ -295,7 +295,11 @@ export class SyncService {
             if (!opts.skipSnapshot) {
                 await this.snapshot.createPreOpSnapshot('forcePull', 'local', () => this.reconciler.collectLocalSnapshotPayload());
             }
-            const report = await this.runForcePull(false);
+            const backend = await this.backends.getActiveBackend();
+            await backend.authenticate();
+            const baseline = this.baselines.open(backend.id, await backend.locationId(false));
+            const activeBookId = this.session.currentBookId();
+            const report = await this.followPull(activeBookId, await this.reconciler.forcePullAll(backend, activeBookId, baseline));
             this.snapshot.runRetentionInBackground();
             this.scheduler.notifySyncCompleted();
             // Saving the open Book asked for a sync, which would follow a minute later.
@@ -312,18 +316,10 @@ export class SyncService {
         return this.session.saveCurrentSessionToBook({ bumpTimestamp: false });
     }
 
-    /**
-     * Mirrors the cloud onto this device, rebuilding the baselines from what it writes. `createLocation`
-     * after a restore, which wrote the cloud; a plain force pull does not.
-     */
-    private async runForcePull(createLocation: boolean): Promise<ForcePullReport> {
-        const backend = await this.backends.getActiveBackend();
-        await backend.authenticate();
-        const location = await backend.locationId(createLocation);
-        const activeBookId = this.session.currentBookId();
-        const { report, activeBookGone, activeBookOverwritten } =
-            await this.reconciler.forcePullAll(backend, activeBookId, this.baselines.open(backend.id, location));
-
+    /** Has the app follow a pull that began with the Book `activeBookId` open: the Collections and the session. Resolves its report. */
+    private async followPull<R extends ForcePullReport>(
+        activeBookId: string | null, { report, activeBookGone, activeBookOverwritten }: PullResult<R>,
+    ): Promise<R> {
         await this.collections.load();
 
         const free = () => !this.openBook.isRunning();
@@ -369,11 +365,15 @@ export class SyncService {
     }
 
     /**
-     * Restore live cloud state from a snapshot, then resync local IDB to
-     * match, as {@link forcePullAll} does, the open session saved before anything else.
+     * Restore live cloud state from a snapshot, then have this device take it
+     * over: every restored entity is downloaded, and what the snapshot records
+     * as deleted is deleted here. Books and Collections the snapshot does not
+     * have stay, for the next sync that uploads. The rest is as in
+     * {@link forcePullAll}, the open session saved before anything else.
      * Automatic syncs triggered before it ends are dropped; *other devices*
      * are not blocked, so the UI must warn the user to pause auto-sync there.
-     * Resolves what the pull did; its errors leave the cloud restored.
+     * Resolves what the pull did and the Books that stay; its errors leave the
+     * cloud restored.
      *
      * @param opts.skipPreRestoreSnapshot Skip the pre-restore safety
      * snapshot. Default false; pass true after the user confirmed via UI
@@ -383,7 +383,7 @@ export class SyncService {
     async restoreSnapshot(
         snapshotId: string,
         opts: { skipPreRestoreSnapshot?: boolean } = {}
-    ): Promise<ForcePullReport> {
+    ): Promise<RestoreReport> {
         return this.runExclusive(async () => {
             try {
                 await this.saveOpenBook();
@@ -396,7 +396,9 @@ export class SyncService {
 
                 await backend.restoreSnapshot(snapshotId);
 
-                const report = await this.runForcePull(true);
+                const baseline = this.baselines.open(backend.id, await backend.locationId(true));
+                const activeBookId = this.session.currentBookId();
+                const report = await this.followPull(activeBookId, await this.reconciler.pullRestored(backend, activeBookId, baseline));
                 this.snapshot.runRetentionInBackground();
 
                 // Stamp lastSyncAt + clear failure counter together. Without

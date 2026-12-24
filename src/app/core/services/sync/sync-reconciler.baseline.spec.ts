@@ -3,7 +3,9 @@ import type { Book, ChatMessage } from '../../models/types';
 import { SyncWorld, buildBook, textsOf, type FakeBlobStore, type SyncDevice } from '../../testing/sync-devices';
 import { markOf } from './book-containment';
 import { LOCATION_KEY } from './layout/sync-paths';
-import { UNJUDGED_REMOTE, UNSEEN_REMOTE, type BookBaseline } from './sync-baseline.store';
+import { SyncBackendResolver } from './sync-backend-resolver.service';
+import { SyncBaselineStore, UNJUDGED_REMOTE, UNSEEN_REMOTE, type BookBaseline } from './sync-baseline.store';
+import { SyncReconciler } from './sync-reconciler.service';
 import type { SyncDirection } from './sync.types';
 
 const message = (text: string): ChatMessage => ({ id: `id-${text}`, role: 'model', content: text });
@@ -850,6 +852,28 @@ describe('SyncReconciler over a Book both sides hold', () => {
             await device.runSync('push-only');
 
             expect([device.baseline('gone'), device.baseline('X')]).toEqual([undefined, { local: 1, remote: 1 }]);
+        });
+
+        it.each<[string, string, 'forcePullAll' | 'pullRestored']>([
+            ['a force pull cannot list the Books in the cloud', 'books/', 'forcePullAll'],
+            ['the pull of a restore cannot list the Books in the cloud', 'books/', 'pullRestored'],
+            ['the pull of a restore cannot list the deletions of Books', 'tombstones/books/', 'pullRestored'],
+        ])('stay as they were, and the Book here too, when %s', async (_case, unlisted, pull) => {
+            device.put(version(300, 'mine'));
+            cloud.putBook(version(200, 'a'));
+            for (const id of ['X', 'gone']) device.setBaseline(id, { local: 1, remote: 1 });
+            const backend = await device.app.get(SyncBackendResolver).getActiveBackend();
+            const baseline = device.app.get(SyncBaselineStore).open(backend.id, await backend.locationId(false));
+            const list = cloud.list.bind(cloud);
+            vi.spyOn(cloud, 'list').mockImplementation(async prefix => {
+                if (prefix === unlisted) throw new Error('offline');
+                return list(prefix);
+            });
+
+            await expect(device.app.get(SyncReconciler)[pull](backend, null, baseline)).rejects.toThrow('offline');
+
+            expect([device.texts('X'), device.kept.size]).toEqual([['mine'], 0]);
+            expect([device.baseline('X'), device.baseline('gone')]).toEqual([{ local: 1, remote: 1 }, { local: 1, remote: 1 }]);
         });
 
         describe('with what the Book was matched as', () => {

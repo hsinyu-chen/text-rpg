@@ -36,7 +36,7 @@ describe('SyncService and the current Book', () => {
         saveCurrentSessionToBook: vi.fn(async () => undefined),
     };
     const books = { get: vi.fn(async (): Promise<{ name: string; lastActiveAt: number } | undefined> => ({ name: 'Act 1', lastActiveAt: 7 })), list: vi.fn(async () => []) };
-    const reconciler = { reconcileAll: vi.fn(), forcePushAll: vi.fn(), forcePullAll: vi.fn() };
+    const reconciler = { reconcileAll: vi.fn(), forcePushAll: vi.fn(), forcePullAll: vi.fn(), pullRestored: vi.fn() };
     const resolver = { resolve: vi.fn<SyncConflictResolver['resolve']>() };
     const backend = {
         id: 's3', authenticate: vi.fn(async () => undefined), restoreSnapshot: vi.fn(async () => undefined),
@@ -164,17 +164,30 @@ describe('SyncService and the current Book', () => {
         await expect(sync.syncAll()).resolves.toEqual(EMPTY_REPORT);
     });
 
-    it('reloads a current Book a force pull overwrote, the session saved before it, not over it', async () => {
-        reconciler.forcePullAll.mockResolvedValue({ report: {}, activeBookGone: false, activeBookOverwritten: true });
+    describe.each<[string, 'forcePullAll' | 'pullRestored', () => Promise<unknown>]>([
+        ['a force pull', 'forcePullAll', () => sync.forcePullAll({ skipSnapshot: true })],
+        ['a restore', 'pullRestored', () => sync.restoreSnapshot('snap-1', { skipPreRestoreSnapshot: true })],
+    ])('%s', (_what, pull, run) => {
+        it('reloads a current Book it overwrote, the session saved before it, not over it', async () => {
+            reconciler[pull].mockResolvedValue({ report: {}, activeBookGone: false, activeBookOverwritten: true });
 
-        await sync.forcePullAll({ skipSnapshot: true });
+            await run();
 
-        expect(session.saveCurrentSessionToBook).toHaveBeenCalledExactlyOnceWith({ bumpTimestamp: false });
-        expect(session.saveCurrentSessionToBook.mock.invocationCallOrder[0]).toBeLessThan(reconciler.forcePullAll.mock.invocationCallOrder[0]);
-        expect(reconciler.forcePullAll).toHaveBeenCalledWith(expect.anything(), 'b1', expect.anything());
-        expect(session.followStored).toHaveBeenCalledExactlyOnceWith('b1', expect.any(Function));
-        use.isRunning.mockReturnValue(true);
-        expect(session.followStored.mock.calls[0][1]()).toBe(false);
+            expect(session.saveCurrentSessionToBook).toHaveBeenCalledExactlyOnceWith({ bumpTimestamp: false });
+            expect(session.saveCurrentSessionToBook.mock.invocationCallOrder[0]).toBeLessThan(reconciler[pull].mock.invocationCallOrder[0]);
+            expect(reconciler[pull]).toHaveBeenCalledExactlyOnceWith(backend, 'b1', expect.anything());
+            expect(session.followStored).toHaveBeenCalledExactlyOnceWith('b1', expect.any(Function));
+            use.isRunning.mockReturnValue(true);
+            expect(session.followStored.mock.calls[0][1]()).toBe(false);
+        });
+
+        it('leaves the session alone when the current Book stays as it is', async () => {
+            reconciler[pull].mockResolvedValue({ report: {}, activeBookGone: false, activeBookOverwritten: false });
+
+            await run();
+
+            expect(session.followStored).not.toHaveBeenCalled();
+        });
     });
 
     it('only offers a current Book in use that the boot sync downloaded', async () => {
@@ -212,9 +225,9 @@ describe('SyncService and the current Book', () => {
         ['a pull-only sync', () => sync.syncAll('pull-only'), () => reconciler.reconcileAll.mock.calls[0][2], null],
         ['a force push', () => sync.forcePushAll({ skipSnapshot: true }), () => reconciler.forcePushAll.mock.calls[0][1], 'loc-1'],
         ['a force pull', () => sync.forcePullAll({ skipSnapshot: true }), () => reconciler.forcePullAll.mock.calls[0][2], null],
-        ['a restore', () => sync.restoreSnapshot('snap-1', { skipPreRestoreSnapshot: true }), () => reconciler.forcePullAll.mock.calls[0][2], 'loc-1'],
+        ['a restore', () => sync.restoreSnapshot('snap-1', { skipPreRestoreSnapshot: true }), () => reconciler.pullRestored.mock.calls[0][2], 'loc-1'],
     ])('hands %s the baselines of the location it runs on, with a new id when it writes the cloud', async (_what, run, baselineOf, location) => {
-        reconciler.forcePullAll.mockResolvedValue({ report: {}, activeBookGone: false, activeBookOverwritten: false });
+        for (const pull of [reconciler.forcePullAll, reconciler.pullRestored]) pull.mockResolvedValue({ report: {}, activeBookGone: false, activeBookOverwritten: false });
 
         await run();
         baselineOf().set('b1', { local: 1, remote: 2 });
