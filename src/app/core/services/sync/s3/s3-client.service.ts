@@ -9,8 +9,14 @@ import { S3Config } from '../sync.types';
 import { META_LAST_ACTIVE } from '../layout/sync-paths';
 import { S3ConfigService } from './s3-config.service';
 import { corsRulesToWrite, withCorsHint } from './s3-cors.util';
+import { S3NoAnswerError, describeUnexplained, limitWaiting } from './s3-request.util';
 
 type AwsSdk = typeof import('@aws-sdk/client-s3');
+
+/** The configured path prefix as object keys start with it; empty without one. */
+function keyPrefixOf({ prefix }: S3Config): string {
+    return prefix ? prefix.replace(/^\/+|\/+$/g, '') + '/' : '';
+}
 
 /**
  * Owns the S3 client lifecycle: lazy SDK import, single-flight init,
@@ -85,7 +91,7 @@ export class S3ClientService {
         // changes.
         this.client?.destroy();
         this.bucket = c.bucket;
-        this.prefix = c.prefix ? c.prefix.replace(/^\/+|\/+$/g, '') + '/' : '';
+        this.prefix = keyPrefixOf(c);
         this.extraOrigins = c.extraOrigins ?? [];
         this.client = this.createClient(this.sdk, c);
         this.fingerprint = fp;
@@ -94,9 +100,10 @@ export class S3ClientService {
     }
 
     /**
-     * A client for `config`. A request that got no response fails with the
-     * browser's `TypeError`; once the SDK's retries are spent, its message
-     * carries the CORS hint naming this origin.
+     * A client for `config` whose failures say why in the user's language where the
+     * SDK does not: a request the browser could not make carries the CORS hint
+     * naming this origin once the SDK's retries are spent, one the server leaves
+     * unanswered ends after a while, and an answer without a reason names its status.
      */
     private createClient(sdk: AwsSdk, config: S3Config): S3Client {
         const client = new sdk.S3Client({
@@ -108,15 +115,17 @@ export class S3ClientService {
             },
             forcePathStyle: config.forcePathStyle ?? true
         });
+        limitWaiting(client.config.requestHandler, seconds => this.i18n.translate('sync.s3.noAnswer', { seconds }));
         client.middlewareStack.add(
             next => async args => {
                 try {
                     return await next(args);
                 } catch (e) {
+                    describeUnexplained(e, sdk.S3ServiceException, status => this.i18n.translate('sync.s3.noReason', { status }));
                     throw withCorsHint(e, this.i18n.translate('sync.s3.corsBlockedHint', { origin: this.win.location.origin }));
                 }
             },
-            { step: 'initialize', priority: 'high', name: 'corsHintMiddleware' }
+            { step: 'initialize', priority: 'high', name: 'failureReasonMiddleware' }
         );
         return client;
     }
@@ -136,7 +145,8 @@ export class S3ClientService {
     /**
      * Test arbitrary config without binding the singleton. Used by the
      * settings UI's "Test connection" button before saving. Builds a
-     * throwaway client; doesn't touch instance state.
+     * throwaway client; doesn't touch instance state. Lists under the
+     * prefix, as a sync starts: a HEAD's refusal has no body to read a reason from.
      *
      * Also runs the CORS auto-apply step (best-effort) so the user gets
      * the manual-fix hint at Test time, not silently on the first sync.
@@ -145,7 +155,7 @@ export class S3ClientService {
         const sdk = this.sdk ?? (this.sdk = await import('@aws-sdk/client-s3'));
         const client = this.createClient(sdk, config);
         try {
-            await client.send(new sdk.HeadBucketCommand({ Bucket: config.bucket }));
+            await client.send(new sdk.ListObjectsV2Command({ Bucket: config.bucket, Prefix: keyPrefixOf(config), MaxKeys: 1 }));
             const ok = await this.applyCorsToBucket(sdk, client, config.bucket, config.extraOrigins ?? []);
             if (!ok) {
                 console.warn(
@@ -171,7 +181,8 @@ export class S3ClientService {
      * Returns true if the bucket is in a usable state at the end of this
      * call. Returns false if the rules could not be read (for a reason other
      * than there being none) or could not be written — sync stays correct via
-     * the GET-body fallback in BlobStore.list, just slower.
+     * the GET-body fallback in BlobStore.list, just slower. Rejects when the
+     * server does not answer, which no fallback helps, and asks again next time.
      */
     async ensureCorsApplied(): Promise<boolean> {
         if (this.corsAttempted) return this.corsOk;
@@ -180,7 +191,12 @@ export class S3ClientService {
             this.corsOk = false;
             return false;
         }
-        this.corsOk = await this.applyCorsToBucket(this.sdk, this.client, this.bucket, this.extraOrigins);
+        try {
+            this.corsOk = await this.applyCorsToBucket(this.sdk, this.client, this.bucket, this.extraOrigins);
+        } catch (e) {
+            this.corsAttempted = false;
+            throw e;
+        }
         return this.corsOk;
     }
 
@@ -191,6 +207,7 @@ export class S3ClientService {
             const got = await client.send(new sdk.GetBucketCorsCommand({ Bucket: bucket }));
             existingRules = got.CORSRules ?? [];
         } catch (e) {
+            if (e instanceof S3NoAnswerError) throw e;
             if (!(e instanceof sdk.S3ServiceException && (e.name === 'NoSuchCORSConfiguration' || e.$metadata?.httpStatusCode === 404))) {
                 // Rules that could not be read are not written over: that would drop the origins other devices added.
                 console.warn('[S3] GetBucketCors failed; the bucket\'s CORS rules are left as they are.', e);

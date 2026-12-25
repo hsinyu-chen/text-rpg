@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { TestBed } from '@angular/core/testing';
 import type { CORSRule, S3Client } from '@aws-sdk/client-s3';
 import { WINDOW } from '@app/core/tokens/window.token';
@@ -66,6 +66,79 @@ describe('S3ClientService requests that get no response', () => {
         vi.spyOn(client.config.requestHandler, 'handle').mockRejectedValue(failure);
 
         await expect(client.send(new sdk.HeadBucketCommand({ Bucket: CONFIG.bucket }))).rejects.toBe(failure);
+    });
+});
+
+/** Has every client made from now on send its requests to `answer` instead of a server. */
+function serve(answer: (request: { query: Record<string, string> }, options: { abortSignal: AbortSignal }) => Promise<unknown>): Mock {
+    const handler = Object.getPrototypeOf(new sdk.S3Client({ region: 'us-east-1' }).config.requestHandler) as { handle: typeof answer };
+    return vi.spyOn(handler, 'handle').mockImplementation(answer);
+}
+
+describe('S3ClientService requests the server does not answer', () => {
+    let asked: Mock;
+
+    beforeEach(() => {
+        vi.restoreAllMocks();
+        asked = serve((_request, { abortSignal }) => new Promise((_resolve, reject) => {
+            abortSignal.addEventListener('abort', () => reject(new Error('aborted')));
+        }));
+    });
+
+    afterEach(() => vi.useRealTimers());
+
+    it.each<[string, (service: S3ClientService) => Promise<unknown>]>([
+        ['a listing', service => service.getClient().send(new sdk.ListObjectsV2Command({ Bucket: CONFIG.bucket }))],
+        ['the CORS rules, which a sync reads first', service => service.ensureCorsApplied()],
+        ['a test of the settings', service => service.testConfig(CONFIG)],
+    ])('%s: one request, then the reason', async (_what, ask) => {
+        const { service } = await setup();
+        vi.useFakeTimers();
+
+        const outcome = ask(service).catch((e: unknown) => e);
+        await vi.advanceTimersByTimeAsync(30_000);
+
+        await expect(outcome).resolves.toMatchObject({ message: 'No answer from the server after 30 seconds.' });
+        expect(asked).toHaveBeenCalledOnce();
+    });
+
+    it('asks for the CORS rules again next time', async () => {
+        const { service } = await setup();
+        vi.useFakeTimers();
+        for (const times of [1, 2]) {
+            const outcome = service.ensureCorsApplied().catch((e: unknown) => e);
+            await vi.advanceTimersByTimeAsync(30_000);
+            await expect(outcome).resolves.toBeInstanceOf(Error);
+            expect(asked).toHaveBeenCalledTimes(times);
+        }
+    });
+});
+
+describe('S3ClientService requests the server refuses', () => {
+    const answerWith = (statusCode: number, body: string) => serve(async () => ({ response: { statusCode, headers: {}, body: new TextEncoder().encode(body) } }));
+
+    beforeEach(() => vi.restoreAllMocks());
+
+    it('says the server\'s own reason when the settings are tested, which list under the prefix as a sync does', async () => {
+        const { service } = await setup();
+        const asked = answerWith(403, '<Error><Code>SignatureDoesNotMatch</Code><Message>Check your key.</Message></Error>');
+
+        await expect(service.testConfig({ ...CONFIG, prefix: '/saves/' })).rejects.toMatchObject({ name: 'SignatureDoesNotMatch', message: 'Check your key.' });
+
+        expect(asked.mock.calls[0][0].query).toMatchObject({ 'list-type': '2', prefix: 'saves/' });
+    });
+
+    it.each<[string, number, string]>([
+        ['nothing', 404, ''],
+        ['a proxy\'s web page', 413, '<html><head><title>413</title></head><body><center><h1>413</h1></center><hr></body></html>'],
+    ])('names the status when the answer holds %s, and can still be told apart by it', async (_what, status, body) => {
+        answerWith(status, body);
+        const { client } = await setup();
+
+        const error = await client.send(new sdk.GetObjectCommand({ Bucket: CONFIG.bucket, Key: 'k' })).catch((e: unknown) => e);
+
+        expect((error as Error).message).toMatch(new RegExp(`^The server answered HTTP ${status} without a reason`));
+        expect((error as { $metadata: { httpStatusCode: number } }).$metadata.httpStatusCode).toBe(status);
     });
 });
 

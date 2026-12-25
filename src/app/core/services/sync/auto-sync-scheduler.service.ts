@@ -2,15 +2,18 @@ import { DestroyRef, Injectable, effect, inject, signal, untracked } from '@angu
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { DOCUMENT } from '@angular/common';
 import { MatSnackBar, MatSnackBarRef, TextOnlySnackBar } from '@angular/material/snack-bar';
-import { EMPTY, Subject, from, of, timer } from 'rxjs';
-import { catchError, concatMap, debounce, filter, tap } from 'rxjs/operators';
+import { EMPTY, Subject, from, fromEvent, of, timer } from 'rxjs';
+import { catchError, concatMap, debounce, debounceTime, filter, tap } from 'rxjs/operators';
 import { SessionService } from '../session.service';
 import { SyncBackendResolver } from './sync-backend-resolver.service';
 import { I18nService } from '@app/core/i18n';
+import { WINDOW } from '@app/core/tokens/window.token';
 import { SyncBackend, SyncDirection } from './sync.types';
 
 const DEBOUNCE_MS = 60_000;
 const VISIBILITY_COOLDOWN_MS = 30_000;
+/** From the browser's `online` to the sync it brings: a connection that was just made often does not carry requests yet. */
+const ONLINE_SETTLE_MS = 5_000;
 const MAX_FAILURES = 3;
 
 interface Trigger {
@@ -19,8 +22,8 @@ interface Trigger {
 }
 
 /**
- * Auto-sync scheduling: rxjs-pipelined debounce + visibility-change hook
- * + failure-count circuit breaker. `activeDirection()` answers from the
+ * Auto-sync scheduling: rxjs-pipelined debounce + visibility-change and
+ * back-online hooks + failure-count circuit breaker. `activeDirection()` answers from the
  * provider's settings and readiness; SyncService asks whether a turn is being generated.
  *
  * Lives separate from SyncService so the scheduling concern is testable
@@ -30,6 +33,7 @@ interface Trigger {
 @Injectable({ providedIn: 'root' })
 export class AutoSyncScheduler {
     private readonly doc = inject(DOCUMENT);
+    private readonly win = inject(WINDOW);
     private readonly destroyRef = inject(DestroyRef);
     private readonly session = inject(SessionService);
     private readonly backends = inject(SyncBackendResolver);
@@ -139,13 +143,15 @@ export class AutoSyncScheduler {
      * Feed the circuit breaker from a sync run that ran *outside* the
      * scheduler's own pipeline (currently `bootSync`). Success resets
      * the counter; failure increments and may disable auto-sync + toast
-     * on hitting `MAX_FAILURES`.
+     * on hitting `MAX_FAILURES`. A failure while the browser is offline says
+     * nothing of the source and is not counted.
      */
     recordRun(success: boolean): void {
         if (success) {
             this.failureCount = 0;
             return;
         }
+        if (!this.win.navigator.onLine) return;
         this.failureCount++;
         if (this.failureCount >= MAX_FAILURES) {
             const id = this.backends.activeBackendId();
@@ -159,8 +165,7 @@ export class AutoSyncScheduler {
                 this.backends.setAutoSyncMode(id, 'off');
                 this.snackBar.open(
                     this.i18n.translate('sync.autoSync.disabledAfterFailures', { max: MAX_FAILURES }),
-                    this.i18n.translate('ui.CLOSE'),
-                    { duration: 8000 }
+                    this.i18n.translate('ui.CLOSE')
                 );
             }
         }
@@ -194,11 +199,11 @@ export class AutoSyncScheduler {
                             // notifySyncCompleted itself.
                             tap({
                                 error: e => {
+                                    this.recordRun(false);
                                     console.warn(
-                                        `[AutoSyncScheduler] Auto-sync failed (${this.failureCount + 1}/${MAX_FAILURES})`,
+                                        `[AutoSyncScheduler] Auto-sync failed (${this.failureCount}/${MAX_FAILURES} in a row)`,
                                         e
                                     );
-                                    this.recordRun(false);
                                 }
                             }),
                             catchError(() => EMPTY)
@@ -231,6 +236,9 @@ export class AutoSyncScheduler {
         this.destroyRef.onDestroy(() => {
             this.doc.removeEventListener('visibilitychange', onVisibilityChange);
         });
+        fromEvent(this.win, 'online')
+            .pipe(debounceTime(ONLINE_SETTLE_MS), takeUntilDestroyed(this.destroyRef))
+            .subscribe(() => this.schedule(true));
     }
 
     private installEffects(): void {

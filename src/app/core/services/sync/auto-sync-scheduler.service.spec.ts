@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { MatSnackBar } from '@angular/material/snack-bar';
@@ -18,9 +18,11 @@ import { SyncConflictResolver } from './sync-conflict-resolver.service';
 import { SyncReconciler } from './sync-reconciler.service';
 import { SyncService } from './sync.service';
 import type { SyncBackend, SyncBackendId, SyncDirection } from './sync.types';
+import { WINDOW } from '@app/core/tokens/window.token';
 
 const MAX_FAILURES = 3;
 const DEBOUNCE_MS = 60_000;
+const ONLINE_SETTLE_MS = 5_000;
 
 function backend(id: SyncBackendId) {
     return {
@@ -55,6 +57,7 @@ describe('AutoSyncScheduler and SyncService', () => {
     let kv: InMemoryKVStore;
     let sync: SyncService;
     let scheduler: AutoSyncScheduler;
+    let online: MockInstance<() => boolean>;
 
     beforeEach(() => {
         vi.clearAllMocks();
@@ -110,6 +113,7 @@ describe('AutoSyncScheduler and SyncService', () => {
                 { provide: BookBackupService, useValue: { prune: async () => undefined } },
             ],
         });
+        online = vi.spyOn(TestBed.inject(WINDOW).navigator, 'onLine', 'get').mockReturnValue(true);
         sync = TestBed.inject(SyncService);
         scheduler = TestBed.inject(AutoSyncScheduler);
         // The first look at each source's configuration clears the failure count, as at app start.
@@ -161,6 +165,20 @@ describe('AutoSyncScheduler and SyncService', () => {
 
             expect(kv.get('sync_auto_file')).toBe('off');
             expect(snackBar.open).toHaveBeenCalledOnce();
+        });
+
+        it('keeps auto-sync on however often runs fail while the browser is offline', async () => {
+            file.authenticate.mockRejectedValue(new Error('offline'));
+            online.mockReturnValue(false);
+
+            for (let i = 0; i < MAX_FAILURES; i++) {
+                scheduler.schedule(true);
+                await settle();
+            }
+            await sync.bootSync();
+
+            expect(kv.get('sync_auto_file')).toBe('push-only');
+            expect(snackBar.open).not.toHaveBeenCalled();
         });
 
         it('counts a skipped run neither as a failure nor as a completed sync', async () => {
@@ -406,6 +424,35 @@ describe('AutoSyncScheduler and SyncService', () => {
 
         await expect(manual).resolves.toEqual({ uploaded: 0, downloaded: 0, deleted: 0, errors: [], conflicts: [] });
         expect(runs).toEqual([first, 'file two-way']);
+    });
+
+    describe('once the browser is online again', () => {
+        beforeEach(() => { vi.useFakeTimers(); });
+
+        const comesOnline = () => TestBed.inject(WINDOW).dispatchEvent(new Event('online'));
+
+        it('runs one sync when the connection has settled, whatever was synced a moment ago', async () => {
+            await sync.syncAll('push-only');
+            runs = [];
+
+            comesOnline();
+            await vi.advanceTimersByTimeAsync(ONLINE_SETTLE_MS - 1);
+            comesOnline();
+            await vi.advanceTimersByTimeAsync(ONLINE_SETTLE_MS - 1);
+            expect(runs).toEqual([]);
+
+            await vi.advanceTimersByTimeAsync(1);
+            expect(runs).toEqual(['file push-only']);
+        });
+
+        it('runs none while the mode is off', async () => {
+            sync.setAutoSyncMode('file', 'off');
+
+            comesOnline();
+            await vi.advanceTimersByTimeAsync(ONLINE_SETTLE_MS);
+
+            expect(runs).toEqual([]);
+        });
     });
 
     describe('the sync at start-up', () => {
