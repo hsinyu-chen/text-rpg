@@ -1,6 +1,7 @@
 import {
     Injectable, signal, effect, inject, DestroyRef
 } from '@angular/core';
+import { BRIDGE_CLIENT_ID_KEY, BRIDGE_ENABLED_KEY, BRIDGE_EVAL_ENABLED_KEY, BRIDGE_URL_KEY } from './bridge-setting-keys';
 import { FILE_VIEWER_OPENER } from './file-viewer-opener.token';
 import { FileAgentService } from '../file-agent/file-agent.service';
 import { FileAgentSettingsStore } from '../file-agent/file-agent-settings.store';
@@ -159,10 +160,6 @@ import { StatsViewService } from '../stats/stats-view.service';
  *                       no permission dance, no per-session manual seed.
  */
 
-const STORAGE_URL = 'app_debug_bridge_url';
-const STORAGE_ENABLED = 'app_debug_bridge_enabled';
-const STORAGE_CLIENT_ID = 'app_debug_bridge_client_id';
-const STORAGE_EVAL_ENABLED = 'app_debug_bridge_eval_enabled';
 // sessionStorage (NOT KVStore/localStorage): consent is per browser-tab session.
 // It survives the bridge's own reload command + manual refresh, but resets when
 // the tab closes — so the gate re-prompts once per session, not once forever.
@@ -434,10 +431,10 @@ export class BridgeService {
 
     private static readonly VALID_INTENTS: ReadonlySet<string> = new Set(Object.values(GAME_INTENTS));
 
-    readonly url = signal(this.kv.get(STORAGE_URL) ?? '');
-    readonly enabled = signal(this.kv.get(STORAGE_ENABLED) === 'true');
+    readonly url = signal(this.kv.get(BRIDGE_URL_KEY) ?? '');
+    readonly enabled = signal(this.kv.get(BRIDGE_ENABLED_KEY) === 'true');
     readonly clientId = signal(this.initClientId());
-    readonly evalEnabled = signal(this.kv.get(STORAGE_EVAL_ENABLED) === 'true');
+    readonly evalEnabled = signal(this.kv.get(BRIDGE_EVAL_ENABLED_KEY) === 'true');
     readonly status = signal<BridgeStatus>('idle');
     readonly lastError = signal<string | null>(null);
     // Null while the election is still pending (LEADER_ELECT_MS window).
@@ -446,10 +443,10 @@ export class BridgeService {
     private leaderChannel: BroadcastChannel | null = null;
 
     private initClientId(): string {
-        const stored = this.kv.get(STORAGE_CLIENT_ID)?.trim();
+        const stored = this.kv.get(BRIDGE_CLIENT_ID_KEY)?.trim();
         if (stored) return stored;
         const fresh = generateClientId();
-        this.kv.set(STORAGE_CLIENT_ID, fresh);
+        this.kv.set(BRIDGE_CLIENT_ID_KEY, fresh);
         return fresh;
     }
 
@@ -469,7 +466,7 @@ export class BridgeService {
 
     setUrl(url: string): void {
         this.url.set(url);
-        this.kv.set(STORAGE_URL, url);
+        this.kv.set(BRIDGE_URL_KEY, url);
     }
 
     /**
@@ -505,18 +502,18 @@ export class BridgeService {
 
     setEnabled(enabled: boolean): void {
         this.enabled.set(enabled);
-        this.kv.set(STORAGE_ENABLED, String(enabled));
+        this.kv.set(BRIDGE_ENABLED_KEY, String(enabled));
     }
 
     setClientId(id: string): void {
         const trimmed = id.trim() || generateClientId();
         this.clientId.set(trimmed);
-        this.kv.set(STORAGE_CLIENT_ID, trimmed);
+        this.kv.set(BRIDGE_CLIENT_ID_KEY, trimmed);
     }
 
     setEvalEnabled(enabled: boolean): void {
         this.evalEnabled.set(enabled);
-        this.kv.set(STORAGE_EVAL_ENABLED, String(enabled));
+        this.kv.set(BRIDGE_EVAL_ENABLED_KEY, String(enabled));
     }
 
     constructor() {

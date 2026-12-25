@@ -5,6 +5,7 @@ import { SyncService } from './sync/sync.service';
 import { WINDOW } from '../tokens/window.token';
 import { KVStore } from './kv/kv-store';
 import { I18nService } from '../i18n';
+import { BRIDGE_KEYS } from './dev/bridge-setting-keys';
 
 const SNAPSHOT_VERSION = 1;
 
@@ -15,8 +16,9 @@ const SYNC_EXACT_KEYS: ReadonlySet<string> = new Set();
 const SYNC_PREFIXES: readonly string[] = ['app_'];
 
 // Explicit deny list — keys that match prefixes above but must not be synced
-// (e.g. volatile runtime/session state or device-specific caches).
-const SYNC_DENY_EXACT: ReadonlySet<string> = new Set<string>();
+// (e.g. volatile runtime/session state or device-specific caches). The dev bridge's settings
+// belong to this browser: two with one client id would take the relay's connection from each other.
+const SYNC_DENY_EXACT: ReadonlySet<string> = new Set<string>(BRIDGE_KEYS);
 
 export interface SettingsSnapshot {
     version: number;
