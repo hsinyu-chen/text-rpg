@@ -244,7 +244,7 @@ class ScriptedAgent extends BaseToolCallAgent<BaseAction, null> {
     isRefused = false;
     readonly dispatched: string[] = [];
 
-    constructor(private readonly replies: (LLMStreamChunk | (() => void))[][]) { super(); }
+    constructor(private readonly replies: (LLMStreamChunk | (() => void))[][], private readonly mode: 'native' | 'json' = 'native') { super(); }
 
     protected override get tools(): LLMFunctionDeclaration[] { return []; }
     protected override isTerminal(action: BaseAction): boolean { return action.action === 'end'; }
@@ -263,7 +263,7 @@ class ScriptedAgent extends BaseToolCallAgent<BaseAction, null> {
             for (const part of reply!) if (typeof part === 'function') part(); else yield part;
         }
         const provider = { generateContentStream: stream } as unknown as LLMProvider;
-        return { provider, providerSettings: {}, mode: 'native', allowParallel: true, systemInstruction: '', genConfig: {} };
+        return { provider, providerSettings: {}, mode: this.mode, allowParallel: true, systemInstruction: '', genConfig: {} };
     }
 
     async run(): Promise<void> {
@@ -315,11 +315,22 @@ describe('BaseToolCallAgent — an end whose reply holds a call that failed', ()
     });
 
     it('is carried out when the calls before it succeeded', async () => {
-        const agent = new ScriptedAgent([editAndEnd(1)]);
+        const agent = new ScriptedAgent([[call('s0', 'end'), ...editAndEnd(1)]]);
 
         await agent.run();
 
+        const DONE = { status: 'acknowledged' };
+        expect(results(agent.agentHistory()[1])).toEqual([['e1', { ok: true }], ['s0', DONE], ['s1', DONE]]);
         expect(answers(agent)).toEqual(['claim 1']);
+    });
+
+    it('leaves a run of JSON replies at the reply that ended it', async () => {
+        const agent = new ScriptedAgent([[{ text: JSON.stringify({ action: 'end', args: { message: 'done' } }) }]], 'json');
+
+        await agent.run();
+
+        expect(agent.agentHistory().map(c => c.role)).toEqual(['model']);
+        expect(answers(agent)).toEqual(['done']);
     });
 
     it('sends nothing more once the run is stopped', async () => {
@@ -339,7 +350,7 @@ describe('BaseToolCallAgent — an end whose reply holds a call that failed', ()
         await agent.run();
 
         expect(agent.agentLogs()[0]).toMatchObject({ isToolCall: true, toolName: 'end' });
-        expect(agent.agentHistory().map(c => c.parts.map(p => p.text ?? p.functionCall?.id ?? p.functionResponse?.id))).toEqual([['s1'], ['s1'], ['UNFINISHED'], ['s2']]);
+        expect(agent.agentHistory().map(c => c.parts.map(p => p.text ?? p.functionCall?.id ?? p.functionResponse?.id))).toEqual([['s1'], ['s1'], ['UNFINISHED'], ['s2'], ['s2']]);
         expect(answers(agent)).toEqual(['truth']);
     });
 });

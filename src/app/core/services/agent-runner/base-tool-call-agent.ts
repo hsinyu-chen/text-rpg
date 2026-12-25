@@ -44,6 +44,9 @@ const NO_RESPONSE: I18nMessage = { key: 'agentLog.noResponse' };
 /** Replies in a row whose end may be held back because a call before it failed; the next such end is carried out. */
 const MAX_HELD_ENDS = 2;
 
+/** The result of a call that only speaks or ends the run. */
+const ACKNOWLEDGED = { status: 'acknowledged' };
+
 /** The result of an end that was held back. */
 const END_HELD_BACK = {
     status: 'not_carried_out',
@@ -314,6 +317,7 @@ export abstract class BaseToolCallAgent<TAction extends BaseAction, TContext> {
         // survive the streaming-entry overwrite anyway.
         const terminalAction = terminals.at(-1);
         if (terminalAction) {
+            this.appendToolResults(terminals.slice(0, -1).map(action => ({ action, response: ACKNOWLEDGED })), mode);
             await this.handleTerminalAction(context, terminalAction, mode, ctx, turnCount);
         }
     }
@@ -519,6 +523,8 @@ export abstract class BaseToolCallAgent<TAction extends BaseAction, TContext> {
         turnCount = 0,
     ): Promise<void> {
         const validation = this.validateBeforeTerminal(terminalAction, context);
+        // In JSON mode the call is plain text, which a conversation can end on.
+        if (mode === 'native' || !validation.valid) this.appendToolResults([{ action: terminalAction, response: ACKNOWLEDGED }], mode);
         if (!validation.valid) {
             // The contract requires errorMessage when valid is false — the LLM
             // needs SOMETHING to retry against. Fall back to a generic message
@@ -527,7 +533,6 @@ export abstract class BaseToolCallAgent<TAction extends BaseAction, TContext> {
             // without telling the user / model why.
             const msg = validation.errorMessage
                 ?? 'Pre-terminal validation rejected the response without supplying a reason.';
-            this.appendToolResults([{ action: terminalAction, response: { status: 'acknowledged' } }], mode);
             this.agentHistory.update(h => [...h, { role: 'user', parts: [{ text: msg }] }]);
             if (mode === 'native') this.logUnexecutedCall(ctx, terminalAction);
             this.agentLogs.update(logs => [...logs, { role: 'system', text: msg, type: 'info' }]);
@@ -603,7 +608,7 @@ export abstract class BaseToolCallAgent<TAction extends BaseAction, TContext> {
                     } else {
                         this.agentLogs.update(logs => [...logs, { role: 'model', text: message, type: 'model' as const }]);
                     }
-                    executed.push({ action: a, response: { status: 'acknowledged' } });
+                    executed.push({ action: a, response: ACKNOWLEDGED });
                     continue;
                 }
                 const toolEntry = this.buildToolCallLogEntry(a);
