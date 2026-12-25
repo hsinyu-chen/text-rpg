@@ -1,10 +1,8 @@
-import { inject } from '@angular/core';
 import type { LLMFunctionDeclaration } from '@hcs/llm-core';
 import type { ChatMessage } from '@app/core/models/types';
 import { getLocale } from '@app/core/constants/locales';
 import type { AppLocale } from '@app/core/constants/locales/locale.interface';
 import { extractSceneHeader } from '@app/core/utils/scene-header.util';
-import { I18nService } from '../../../../i18n/i18n.service';
 import { type ReadOnlyAgentContext } from '../../../agent-runner/read-only-agent';
 import type { TurnContext } from '../../../agent-runner/base-tool-call-agent';
 import type { Awaitable, ReadOnlyAction } from '../../../agent-runner/agent-runner.types';
@@ -100,7 +98,6 @@ export abstract class BasePerEntityStateAgent extends BaseSaveSubAgent<PerEntity
     /** The triage agent that selects which entities to process (subclass-injected). */
     protected abstract readonly triage: BaseEntityTriageAgent;
 
-    private i18n = inject(I18nService);
 
     /** Set by the terminal handler; consumed after each entity's loop. */
     private capturedCommit: CommitEntityStateReviewArgs | null = null;

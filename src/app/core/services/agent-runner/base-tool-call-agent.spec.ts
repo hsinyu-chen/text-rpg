@@ -2,7 +2,9 @@ import { describe, it, expect } from 'vitest';
 import { TestBed } from '@angular/core/testing';
 import { BaseToolCallAgent, TurnSetup, TurnContext } from './base-tool-call-agent';
 import { Awaitable, BaseAction, ToolExecutionResult } from './agent-runner.types';
-import type { LLMFunctionDeclaration } from '@hcs/llm-core';
+import type { LLMContent, LLMFunctionDeclaration, LLMProvider, LLMStreamChunk } from '@hcs/llm-core';
+import type { I18nMessage } from '../../i18n/ParamsBag';
+import { inEnglish } from '../../testing/in-english';
 
 /**
  * Focused spec for the `executeBatchActions(hasTerminalAfter)` contract that
@@ -30,6 +32,7 @@ class TestAgent extends BaseToolCallAgent<BaseAction, TestContext> {
     protected override get tools(): LLMFunctionDeclaration[] { return []; }
     protected override isTerminal(): boolean { return false; }
     protected override resolveTurnSetup(): TurnSetup | null { return null; }
+    protected override say(message: I18nMessage): string { return inEnglish(message); }
 
     protected override async dispatchTool(action: BaseAction, ctx: TestContext): Promise<ToolExecutionResult> {
         ctx.calls.push(action);
@@ -45,7 +48,7 @@ class TestAgent extends BaseToolCallAgent<BaseAction, TestContext> {
 
     // Expose protected internals.
     publicOpenTurn(): TurnContext { return this.openTurnLogEntry(); }
-    publicExecuteBatch(actions: BaseAction[], ctx: TestContext, turnCtx: TurnContext, hasTerminal: boolean): Awaitable<void> {
+    publicExecuteBatch(actions: BaseAction[], ctx: TestContext, turnCtx: TurnContext, hasTerminal: boolean): Awaitable<boolean> {
         return this.executeBatchActions(actions, ctx, 'native', turnCtx, 0, hasTerminal);
     }
     publicHandleTerminal(action: BaseAction, turnCtx: TurnContext): Promise<void> {
@@ -154,7 +157,7 @@ describe('BaseToolCallAgent.executeBatchActions — hasTerminalAfter sequencing'
 });
 
 describe('BaseToolCallAgent.updateTodos interception', () => {
-    function runTodos(agent: TestAgent, todos: unknown): Promise<void> {
+    function runTodos(agent: TestAgent, todos: unknown): Promise<boolean> {
         const turnCtx = agent.publicOpenTurn();
         return Promise.resolve(agent.publicExecuteBatch(
             [{ action: 'updateTodos', args: { todos } }],
@@ -235,3 +238,108 @@ describe('BaseToolCallAgent terminal markAllTodosDone', () => {
     });
 });
 
+/** Runs the whole loop on scripted replies of native calls: `end` ends the run, every other tool answers with `toolResponse`. */
+class ScriptedAgent extends BaseToolCallAgent<BaseAction, null> {
+    toolResponse: Record<string, unknown> = { ok: true };
+    isRefused = false;
+    readonly dispatched: string[] = [];
+
+    constructor(private readonly replies: (LLMStreamChunk | (() => void))[][]) { super(); }
+
+    protected override get tools(): LLMFunctionDeclaration[] { return []; }
+    protected override isTerminal(action: BaseAction): boolean { return action.action === 'end'; }
+    protected override say(message: I18nMessage): string { return inEnglish(message); }
+    protected override validateBeforeTerminal() { return { valid: !this.isRefused, errorMessage: 'UNFINISHED' }; }
+
+    protected override dispatchTool(action: BaseAction): ToolExecutionResult {
+        this.dispatched.push(action.action);
+        return { response: this.toolResponse };
+    }
+
+    protected override resolveTurnSetup(): TurnSetup {
+        const reply = this.replies.shift();
+        if (!reply) throw new Error('no reply left');
+        async function* stream(): AsyncIterable<LLMStreamChunk> {
+            for (const part of reply!) if (typeof part === 'function') part(); else yield part;
+        }
+        const provider = { generateContentStream: stream } as unknown as LLMProvider;
+        return { provider, providerSettings: {}, mode: 'native', allowParallel: true, systemInstruction: '', genConfig: {} };
+    }
+
+    async run(): Promise<void> {
+        this.isAgentRunning.set(true);
+        await this.processAgentTurn(null);
+    }
+}
+
+describe('BaseToolCallAgent — an end whose reply holds a call that failed', () => {
+    const call = (id: string, name: string, args: Record<string, unknown> = {}): LLMStreamChunk => ({ functionCall: { id, name, args } });
+    const editAndEnd = (n: number) => [call(`e${n}`, 'edit'), call(`s${n}`, 'end', { message: `claim ${n}` })];
+    const REFUSED = { error: 'nothing was written' };
+    const HELD = expect.objectContaining({ status: 'not_carried_out' });
+
+    const results = (content: LLMContent) => content.parts.map(p => [p.functionResponse?.id, p.functionResponse?.response]);
+    /** What the user reads as the agent's own words. */
+    const answers = (agent: ScriptedAgent) => agent.agentLogs().filter(l => l.role === 'model' && !l.isToolCall).map(l => l.text);
+
+    it('is held back, and the model gets every result of the reply in one message', async () => {
+        const agent = new ScriptedAgent([editAndEnd(1), [() => { agent.toolResponse = { ok: true }; }, call('e2', 'edit')], [call('s2', 'end', { message: 'truth' })]]);
+        agent.toolResponse = REFUSED;
+
+        await agent.run();
+
+        expect(results(agent.agentHistory()[1])).toEqual([['e1', REFUSED], ['s1', HELD]]);
+        expect(answers(agent)).toEqual(['truth']);
+        expect(agent.agentLogs().map(l => l.text)).toContain(inEnglish({ key: 'agentLog.endHeldBack' }));
+        expect(agent.isAgentRunning()).toBe(false);
+    });
+
+    it('is held back with every other end of the reply', async () => {
+        const agent = new ScriptedAgent([[call('s0', 'end'), ...editAndEnd(1)], [call('s2', 'end', { message: 'truth' })]]);
+        agent.toolResponse = { status: 'error', message: 'the viewer was closed' };
+
+        await agent.run();
+
+        expect(results(agent.agentHistory()[1])).toEqual([['e1', agent.toolResponse], ['s0', HELD], ['s1', HELD]]);
+        expect(answers(agent)).toEqual(['truth']);
+    });
+
+    it('is carried out the third time in a row, and counted anew after a reply that does not end', async () => {
+        const agent = new ScriptedAgent([editAndEnd(1), editAndEnd(2), [call('r', 'read')], editAndEnd(3), editAndEnd(4), editAndEnd(5)]);
+        agent.toolResponse = REFUSED;
+
+        await agent.run();
+
+        expect(agent.dispatched).toHaveLength(6);
+        expect(answers(agent)).toEqual(['claim 5']);
+    });
+
+    it('is carried out when the calls before it succeeded', async () => {
+        const agent = new ScriptedAgent([editAndEnd(1)]);
+
+        await agent.run();
+
+        expect(answers(agent)).toEqual(['claim 1']);
+    });
+
+    it('sends nothing more once the run is stopped', async () => {
+        const agent = new ScriptedAgent([[() => { (agent as unknown as { abortController: AbortController }).abortController = new AbortController(); agent.stopAgent(); }, ...editAndEnd(1)]]);
+        agent.toolResponse = REFUSED;
+
+        await agent.run();
+
+        expect(agent.agentHistory()).toHaveLength(2);
+        expect(agent.agentLogs().map(l => l.text)).not.toContain(inEnglish({ key: 'agentLog.endHeldBack' }));
+    });
+
+    it('is shown as a call, not as still being prepared, when the task is unfinished', async () => {
+        const agent = new ScriptedAgent([[call('s1', 'end', { message: 'done' })], [() => { agent.isRefused = false; }, call('s2', 'end', { message: 'truth' })]]);
+        agent.isRefused = true;
+
+        await agent.run();
+
+        expect(agent.agentLogs()[0]).toMatchObject({ isToolCall: true, toolName: 'end' });
+        expect(agent.agentHistory().map(c => c.parts.map(p => p.text ?? p.functionCall?.id ?? p.functionResponse?.id))).toEqual([['s1'], ['s1'], ['UNFINISHED'], ['s2']]);
+        expect(answers(agent)).toEqual(['truth']);
+    });
+});

@@ -6,6 +6,8 @@
  * action types for back-compat with existing imports across the codebase.
  */
 
+import type { I18nMessage } from '../../i18n/ParamsBag';
+
 /**
  * Wide return type so sync tool executors stay unchanged; interactive tools
  * (e.g. proposeChatReplace) return a Promise. The dispatcher awaits this —
@@ -16,8 +18,8 @@ export type Awaitable<T> = T | PromiseLike<T>;
 /** Result of executing a single tool call. */
 export interface ToolExecutionResult {
     response: Record<string, unknown>;
-    /** Optional info log to surface to the user (e.g. "Successfully updated X"). */
-    infoLog?: string;
+    /** Optional info log to surface to the user (e.g. "Updated X"), shown in the interface language. */
+    infoLog?: I18nMessage;
 }
 
 /**

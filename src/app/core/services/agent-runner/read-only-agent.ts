@@ -1,4 +1,7 @@
+import { inject } from '@angular/core';
 import { LLMFunctionDeclaration } from '@hcs/llm-core';
+import { I18nService } from '../../i18n/i18n.service';
+import type { I18nMessage } from '../../i18n/ParamsBag';
 import { Awaitable, BaseAction, ReadOnlyAction, ToolExecutionResult } from './agent-runner.types';
 import { BaseToolCallAgent } from './base-tool-call-agent';
 import { KB_READ_TOOLS } from './tools/kb-read-tools';
@@ -38,6 +41,12 @@ const READ_ONLY_TOOLS: readonly LLMFunctionDeclaration[] = [...KB_READ_TOOLS, ..
 
 export abstract class ReadOnlyAgent<TAction extends BaseAction = ReadOnlyAction, TContext extends ReadOnlyAgentContext = ReadOnlyAgentContext>
     extends BaseToolCallAgent<TAction, TContext> {
+
+    protected readonly i18n = inject(I18nService);
+
+    protected override say({ key, params }: I18nMessage): string {
+        return this.i18n.translate(key, params);
+    }
 
     protected get tools(): LLMFunctionDeclaration[] {
         return READ_ONLY_TOOLS as LLMFunctionDeclaration[];

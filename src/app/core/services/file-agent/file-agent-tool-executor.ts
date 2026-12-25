@@ -265,7 +265,7 @@ function searchReplace(args: SearchReplaceArgs, context: FileAgentContext): Tool
       details: results,
       totalLines: currentContent.split('\n').length
     },
-    infoLog: dryRun ? undefined : `Successfully applied ${totalReplacements} replacement(s) in ${filename}`
+    infoLog: dryRun ? undefined : { key: 'agentLog.replaced', params: { count: totalReplacements, file: filename } }
   };
 }
 
@@ -289,7 +289,7 @@ function replaceFile(args: ReplaceFileArgs, context: FileAgentContext): ToolExec
       summary: `File ${args.filename} replaced. Lines: ${oldLines} -> ${newLines} (${diffStr})`,
       totalLines: newLines
     },
-    infoLog: `Successfully updated ${args.filename}`
+    infoLog: { key: 'agentLog.updated', params: { file: args.filename } }
   };
 }
 
@@ -371,7 +371,7 @@ function replaceSection(args: ReplaceSectionArgs, context: FileAgentContext): To
       summary: `Successfully updated ${updates.length} section(s) in ${filename}`,
       totalLines: currentLines.length
     },
-    infoLog: `Successfully updated ${updates.length} section(s) in ${filename}`
+    infoLog: { key: 'agentLog.updatedSections', params: { count: updates.length, file: filename } }
   };
 }
 
@@ -416,7 +416,7 @@ function insertSection(args: InsertSectionArgs, context: FileAgentContext): Tool
       insertedAtLine: result.insertedAtLine,
       totalLines: result.newContent.split('\n').length
     },
-    infoLog: `Inserted section "${args.heading}" in ${args.filename}`
+    infoLog: { key: 'agentLog.insertedSection', params: { heading: args.heading, file: args.filename } }
   };
 }
 
@@ -477,7 +477,7 @@ function insertIntoSection(args: InsertIntoSectionArgs, context: FileAgentContex
       insertedLineCount: insertLines.length,
       totalLines: newLines.length
     },
-    infoLog: `Inserted ${insertLines.length} line(s) into section "${args.sectionPath}" in ${filename}`
+    infoLog: { key: 'agentLog.insertedLines', params: { count: insertLines.length, section: args.sectionPath, file: filename } }
   };
 }
 

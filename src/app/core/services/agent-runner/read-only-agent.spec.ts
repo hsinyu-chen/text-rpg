@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { TestBed } from '@angular/core/testing';
 import { ReadOnlyAgent } from './read-only-agent';
 import { TurnSetup } from './base-tool-call-agent';
+import { ENGLISH_TEXTS } from '../../testing/in-english';
 import type { Awaitable } from './agent-runner.types';
 import type { FileAgentContext, ParsedAction, ToolExecutionResult } from '../file-agent/file-agent.types';
 
@@ -36,7 +37,7 @@ class TestReadOnlyAgent extends ReadOnlyAgent<ParsedAction> {
 
 function setupAgent(): TestReadOnlyAgent {
     TestBed.resetTestingModule();
-    TestBed.configureTestingModule({});
+    TestBed.configureTestingModule({ providers: [ENGLISH_TEXTS] });
     return TestBed.runInInjectionContext(() => new TestReadOnlyAgent());
 }
 

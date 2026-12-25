@@ -8,15 +8,7 @@ import {
     type UiLocaleId,
 } from './ui-locales';
 import { ParamsBag } from './ParamsBag';
-
-/**
- * Single global regex matching all `{{ name }}` placeholders. Captured once
- * at module load (vs. per-call `new RegExp(...)` inside a loop) and reused
- * with a replacement callback so each `translate()` does one pass over the
- * string regardless of param count. Also dodges the regex-injection edge
- * case of params whose names contain regex metachars.
- */
-const PLACEHOLDER_RE = /\{\{\s*(\w+)\s*\}\}/g;
+import { translateIn } from './translate-in.util';
 
 @Injectable({ providedIn: 'root' })
 export class I18nService {
@@ -36,30 +28,9 @@ export class I18nService {
     private readonly currentDict = computed<TranslationDict>(() =>
         UI_LOCALES.find(l => l.id === this.currentLang())?.dictionary ?? {});
 
-    /**
-     * Look up a dotted-key string in the active dictionary. Falls back to the
-     * key itself on miss — surfaces typos visibly in the UI without throwing.
-     * Params replace `{{name}}` placeholders in a single regex pass.
-     */
+    /** The text at the dotted `key` in the active language; see {@link translateIn}. */
     translate(key: string, params?: ParamsBag): string {
-        const value = this.walk(this.currentDict(), key);
-        if (typeof value !== 'string') return key;
-        if (!params) return value;
-
-        return value.replace(PLACEHOLDER_RE, (match, name: string) =>
-            name in params ? String(params[name] ?? '') : match);
-    }
-
-    private walk(dict: TranslationDict, key: string): string | TranslationDict | undefined {
-        let value: string | TranslationDict | undefined = dict;
-        for (const k of key.split('.')) {
-            if (value && typeof value === 'object' && k in value) {
-                value = value[k];
-            } else {
-                return undefined;
-            }
-        }
-        return value;
+        return translateIn(this.currentDict(), key, params);
     }
 
     private resolveSystemLang(): UiLocaleId {

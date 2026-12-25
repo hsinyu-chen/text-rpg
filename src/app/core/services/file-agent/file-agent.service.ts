@@ -18,7 +18,6 @@ import { TurnSetup, TerminalValidationResult } from '../agent-runner/base-tool-c
 import { AgentCapabilityResolver } from './agent-capability-resolver';
 import { KVStore } from '../kv/kv-store';
 import { FileAgentSettingsStore } from './file-agent-settings.store';
-import { I18nService } from '@app/core/i18n';
 import { getLocale } from '@app/core/constants/locales';
 import { AgentHintRegistry } from '@app/core/services/agent-hints/agent-hints.registry';
 import { AgentPanelStateService } from './agent-panel-state.service';
@@ -29,6 +28,7 @@ import { CollectionService } from '@app/core/services/collection.service';
 import { SessionService } from '@app/core/services/session.service';
 import { FULLSCREEN_DIALOG_CONFIG } from '@app/shared/material/dialog-presets';
 import { applyHarnessFallbacks } from './normalize-message-links.util';
+import { UnwrittenChanges } from './unwritten-changes';
 
 /**
  * Thrown by the service's default `onFileReplaced` when a write tool fires
@@ -48,6 +48,12 @@ export class EditChannelLostError extends Error {
 
 const EDIT_CHANNEL_LOST_TOOL_MESSAGE =
   '[user interrupt the editing] The editing surface (File Viewer) was closed by the user mid-turn; this write was dropped. STOP attempting further writes this turn — open a fresh turn after the user re-opens the File Viewer. Use submitResponse to acknowledge the interruption.';
+
+/** The file a change is about, or the name of its tool where the model left the file out. */
+function changedFile({ action, args }: ParsedAction): string {
+  const filename = (args as { filename?: unknown } | null)?.filename;
+  return typeof filename === 'string' ? filename : action;
+}
 
 export type { FileAgentContext, ToolCallMode } from './file-agent.types';
 
@@ -83,7 +89,6 @@ export class FileAgentService extends ReadOnlyAgent<ParsedAction, FileAgentConte
   private llmProviderRegistry = inject(LLMProviderRegistryService);
   private kv = inject(KVStore);
   private settings = inject(FileAgentSettingsStore);
-  private i18n = inject(I18nService);
   private hintRegistry = inject(AgentHintRegistry);
   private bookRepo = inject(BookRepository);
   private collections = inject(CollectionService);
@@ -303,11 +308,12 @@ export class FileAgentService extends ReadOnlyAgent<ParsedAction, FileAgentConte
 
     const profileId = this.selectedProfileId();
     if (!profileId) {
-      this.agentLogs.update(logs => [...logs, { role: 'system', text: 'No LLM profile selected.', type: 'error' }]);
+      this.agentLogs.update(logs => [...logs, { role: 'system', text: this.say({ key: 'agentLog.noProfile' }), type: 'error' }]);
       return;
     }
 
-    this.abortController = new AbortController();
+    const controller = this.abortController = new AbortController();
+    this.unwritten = new UnwrittenChanges();
     this.isAgentRunning.set(true);
     const isMakingWorld = !!this.panelState.editChannel()?.isNewWorld;
     if (isMakingWorld) this.isNewWorldConversation = true;
@@ -354,12 +360,17 @@ export class FileAgentService extends ReadOnlyAgent<ParsedAction, FileAgentConte
 
     try {
       await this.processAgentTurn(augmentedContext);
+      const { files } = this.unwritten;
+      if (files.length > 0 && !controller.signal.aborted) {
+        const text = this.say({ key: 'agentLog.notWritten', params: { files: files.join(this.i18n.translate('ui.LIST_SEPARATOR')) } });
+        this.agentLogs.update(logs => [...logs, { role: 'system', text, type: 'error' }]);
+      }
     } catch (err) {
       if (this.abortController?.signal.aborted) {
-        this.agentLogs.update(logs => [...logs, { role: 'system', text: 'Agent stopped by user.', type: 'info' }]);
+        this.agentLogs.update(logs => [...logs, { role: 'system', text: this.say({ key: 'agentLog.stopped' }), type: 'info' }]);
       } else {
         const msg = err instanceof Error ? err.message : String(err);
-        this.agentLogs.update(logs => [...logs, { role: 'system', text: `Error: ${msg}`, type: 'error' }]);
+        this.agentLogs.update(logs => [...logs, { role: 'system', text: this.say({ key: 'agentLog.error', params: { message: msg } }), type: 'error' }]);
       }
     } finally {
       // Single guaranteed reset point. Inner methods on BaseToolCallAgent
@@ -581,6 +592,7 @@ export class FileAgentService extends ReadOnlyAgent<ParsedAction, FileAgentConte
    * was removed in eb3866d1.
    */
   private batchReplacementsCollector: { filename: string; content: string }[] = [];
+  private unwritten = new UnwrittenChanges();
 
   protected override onBatchLoopStart(): void {
     this.batchReplacementsCollector = [];
@@ -622,8 +634,16 @@ export class FileAgentService extends ReadOnlyAgent<ParsedAction, FileAgentConte
         this.batchReplacementsCollector.push({ filename: f, content: c });
       },
     };
+    const result = await this.carryOut(action, wrapped);
+    if (result.response['fileChanged'] !== undefined && !(action.action === 'searchReplace' && action.args.dryRun)) {
+      this.unwritten.note(action, changedFile(action), result.response, context.files);
+    }
+    return result;
+  }
+
+  private async carryOut(action: ParsedAction, context: FileAgentContext): Promise<ToolExecutionResult> {
     try {
-      return await executeFileTool(action, wrapped);
+      return await executeFileTool(action, context);
     } catch (e) {
       if (e instanceof EditChannelLostError) {
         return { response: { status: 'error', message: EDIT_CHANNEL_LOST_TOOL_MESSAGE, fileChanged: false } };

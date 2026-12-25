@@ -12,6 +12,8 @@ import { LLMProviderRegistryService } from '../llm-provider-registry.service';
 import { BookRepository } from '../storage/book.repository';
 import { CollectionService } from '../collection.service';
 import { SessionService } from '../session.service';
+import { inEnglish } from '../../testing/in-english';
+import type { LLMStreamChunk } from '@hcs/llm-core';
 
 function setup(opts: {
   kvSeed?: Record<string, string>;
@@ -300,6 +302,45 @@ describe('FileAgentService — profile persistence', () => {
     });
     const second = TestBed.inject(FileAgentService);
     expect(second.selectedProfileId()).toBe('p-shared');
+  });
+});
+
+describe('FileAgentService — changes that were not written', () => {
+  const [FIRST, SECOND, MISSING] = ['a.md', 'b.md', 'c.md'];
+  const NOT_WRITTEN = (files: string): string => inEnglish({ key: 'agentLog.notWritten', params: { files } });
+  const replace = (filename: string, pattern: string, extra: object = {}): LLMStreamChunk =>
+    ({ functionCall: { name: 'searchReplace', args: { reason: 'r', filename, replacements: [{ pattern, replacement: 'new' }], ...extra } } });
+
+  /** The last line of a run whose turns make `calls`, one each, and then end. */
+  async function lastLine(calls: LLMStreamChunk[]): Promise<string | undefined> {
+    const turns = [...calls, { functionCall: { name: 'submitResponse', args: { message: 'All done!' } } }];
+    const { svc } = setup({
+      mainChatActive: 'p1',
+      profiles: [{ id: 'p1', provider: 'a', settings: { additionalSettings: { supportsNativeToolCalls: true } } }],
+      generateContentStream: async function* () { yield turns.shift()!; } as unknown as LLMProvider['generateContentStream'],
+    });
+    const files = new Map([[FIRST, 'old one'], [SECOND, 'old two']]);
+    await svc.runAgent('change it', { files, onFileReplaced: (name: string, content: string) => { files.set(name, content); } });
+    return svc.agentLogs().at(-1)?.text;
+  }
+
+  it.each<[string, LLMStreamChunk[], string]>([
+    ['a refused change', [replace(FIRST, 'nowhere')], NOT_WRITTEN(FIRST)],
+    ['refused changes of two files', [replace(FIRST, 'nowhere'), replace(SECOND, 'nowhere')], NOT_WRITTEN(`${FIRST}, ${SECOND}`)],
+    ['a refused change after another one of the file', [replace(FIRST, 'old'), replace(FIRST, 'nowhere')], NOT_WRITTEN(FIRST)],
+    ['a change without a file name', [{ functionCall: { name: 'searchReplace', args: { reason: 'r', replacements: [] } } }], NOT_WRITTEN('searchReplace')],
+  ])('names the file of %s at the end', async (_what, calls, expected) => {
+    expect(await lastLine(calls)).toBe(expected);
+  });
+
+  it.each<[string, LLMStreamChunk[]]>([
+    ['the change was made in another way afterwards', [replace(FIRST, 'nowhere'), replace(FIRST, 'old')]],
+    ['the same call was only sent again', [replace(FIRST, 'old'), replace(FIRST, 'old')]],
+    ['the name was wrong and the change went into the right file', [replace(MISSING, 'old'), replace(FIRST, 'old')]],
+    ['it was a trial', [replace(FIRST, 'nowhere', { dryRun: true, expectedTotalReplacements: 1 })]],
+    ['nothing was to be changed', []],
+  ])('says nothing when %s', async (_what, calls) => {
+    expect(await lastLine(calls)).toBe('All done!');
   });
 });
 

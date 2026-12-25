@@ -1,5 +1,6 @@
 import { signal } from '@angular/core';
 import { LLMContent, LLMFunctionCall, LLMFunctionDeclaration, LLMPart, LLMProvider } from '@hcs/llm-core';
+import type { I18nMessage } from '../../i18n/ParamsBag';
 import { AgentLogEntry, Awaitable, BaseAction, TodoItem, ToolExecutionResult } from './agent-runner.types';
 import {
     AgentStreamChunk,
@@ -36,6 +37,18 @@ export interface TurnContext {
     hasCollapsedThought: boolean;
     nativeFunctionCallParts: LLMPart[];
 }
+
+/** Stands in for a reply without text. */
+const NO_RESPONSE: I18nMessage = { key: 'agentLog.noResponse' };
+
+/** Replies in a row whose end may be held back because a call before it failed; the next such end is carried out. */
+const MAX_HELD_ENDS = 2;
+
+/** The result of an end that was held back. */
+const END_HELD_BACK = {
+    status: 'not_carried_out',
+    message: 'Not carried out: a call before it in the same reply failed. Read the result of that call and do what it says, then end again. Tell the user only what was really done.',
+};
 
 /**
  * What `resolveTurnSetup` must return for the base loop to run a turn.
@@ -99,6 +112,8 @@ export abstract class BaseToolCallAgent<TAction extends BaseAction, TContext> {
     readonly todoList = signal<TodoItem[]>([]);
 
     protected abortController: AbortController | null = null;
+    /** Replies in a row whose end was held back for a call that failed. */
+    private heldEnds = 0;
 
     // ===== Subclass-supplied (abstract) =====
 
@@ -138,6 +153,9 @@ export abstract class BaseToolCallAgent<TAction extends BaseAction, TContext> {
      * subclass already logged the user-facing reason.
      */
     protected abstract resolveTurnSetup(context: TContext): TurnSetup | null;
+
+    /** `message` in the interface language: what the loop itself writes into the log is for the user. */
+    protected abstract say(message: I18nMessage): string;
 
     // ===== Subclass-overridable hooks (defaulted) =====
 
@@ -211,12 +229,13 @@ export abstract class BaseToolCallAgent<TAction extends BaseAction, TContext> {
         if (turnCount >= this.maxTurns) {
             this.agentLogs.update(logs => [...logs, {
                 role: 'system',
-                text: `Agent loop exceeded maxTurns=${this.maxTurns} — stopping to prevent runaway. The model never reached a terminal action (e.g. submitResponse) or pre-terminal validation kept rejecting. Inspect the trace to diagnose.`,
+                text: this.say({ key: 'agentLog.tooManySteps', params: { max: this.maxTurns } }),
                 type: 'error',
             }]);
             this.isAgentRunning.set(false);
             return;
         }
+        if (turnCount === 0) this.heldEnds = 0;
         // Reset per-turn observability signals before the new stream lands.
         // Owned here (not in subclass resolveTurnSetup overrides) so every
         // subclass — including ones that don't think to reset — gets a clean
@@ -258,7 +277,7 @@ export abstract class BaseToolCallAgent<TAction extends BaseAction, TContext> {
 
         if (parsed.actions.length === 0) {
             // Commentary-only output: implicit finish.
-            this.updateLogAt(ctx.currentLogIndex, e => ({ ...e, text: ctx.accumulatedText || '(no response)' }));
+            this.updateLogAt(ctx.currentLogIndex, e => ({ ...e, text: ctx.accumulatedText || this.say(NO_RESPONSE) }));
             this.isAgentRunning.set(false);
             return;
         }
@@ -270,13 +289,10 @@ export abstract class BaseToolCallAgent<TAction extends BaseAction, TContext> {
         // legitimately emit e.g. [writeFile, submitResponse] and we must
         // execute the write before finalizing on the response.
         const nonTerminal: TAction[] = [];
-        let terminalAction: TAction | null = null;
+        const terminals: TAction[] = [];
         for (const a of parsed.actions) {
             if (this.isTerminal(a)) {
-                // Keep the last terminal if the model emits multiple — the
-                // earlier ones are degenerate; only the last one's message
-                // would survive the streaming-entry overwrite anyway.
-                terminalAction = a;
+                terminals.push(a);
             } else {
                 nonTerminal.push(a);
             }
@@ -285,13 +301,40 @@ export abstract class BaseToolCallAgent<TAction extends BaseAction, TContext> {
         // When a terminal follows, executeBatchActions must NOT consume the
         // streaming log entry (terminal's final message writes it) and must
         // NOT recurse for a next turn (terminal handler will stop the loop).
-        if (nonTerminal.length > 0) {
-            await this.executeBatchActions(nonTerminal, context, mode, ctx, turnCount, terminalAction !== null);
+        if (terminals.length === 0) this.heldEnds = 0;
+        const failed = nonTerminal.length > 0
+            && await this.executeBatchActions(nonTerminal, context, mode, ctx, turnCount, terminals.length > 0);
+        if (failed && terminals.length > 0 && this.heldEnds < MAX_HELD_ENDS) {
+            this.heldEnds++;
+            await this.holdEnd(context, terminals, mode, ctx, turnCount);
+            return;
         }
 
+        // Of several terminals the last one counts: only its message would
+        // survive the streaming-entry overwrite anyway.
+        const terminalAction = terminals.at(-1);
         if (terminalAction) {
             await this.handleTerminalAction(context, terminalAction, mode, ctx, turnCount);
         }
+    }
+
+    /**
+     * Goes on instead of carrying out `terminals`: a call before them in the same reply failed, and the model wrote its closing
+     * message before it could see that.
+     */
+    private async holdEnd(context: TContext, terminals: TAction[], mode: 'native' | 'json', ctx: TurnContext, turnCount: number): Promise<void> {
+        this.appendToolResults(terminals.map(action => ({ action, response: END_HELD_BACK })), mode);
+        for (const action of terminals) this.logUnexecutedCall(ctx, action);
+        if (this.abortController?.signal.aborted) return;
+        this.agentLogs.update(logs => [...logs, { role: 'system', text: this.say({ key: 'agentLog.endHeldBack' }), type: 'info' }]);
+        await this.processAgentTurn(context, 0, turnCount + 1);
+    }
+
+    /** Shows a call that is not executed; it takes over the streaming entry when the reply has no text. */
+    private logUnexecutedCall(ctx: TurnContext, action: TAction): void {
+        const entry = this.buildToolCallLogEntry(action);
+        if (ctx.accumulatedText.trim()) this.agentLogs.update(logs => [...logs, entry]);
+        else this.updateLogAt(ctx.currentLogIndex, e => ({ ...e, ...entry }));
     }
 
     // ===== Loop helpers (protected so subclass can read/extend, not call) =====
@@ -375,10 +418,9 @@ export abstract class BaseToolCallAgent<TAction extends BaseAction, TContext> {
         },
         'tool-heartbeat': (ev, ctx) => {
             const names = ev.toolNames.join(', ');
-            const countStr = ev.tokenCount > 0 ? `${ev.tokenCount} tokens` : `${ev.chunkCount} chunks`;
-            const heartbeat = ev.isFirst
-                ? `Preparing tool: ${names}…`
-                : `Preparing tool: ${names}… (${countStr} received)`;
+            const heartbeat = this.say(ev.isFirst ? { key: 'agentLog.preparingTool', params: { names } }
+                : ev.tokenCount > 0 ? { key: 'agentLog.preparingToolTokens', params: { names, count: ev.tokenCount } }
+                : { key: 'agentLog.preparingToolChunks', params: { names, count: ev.chunkCount } });
             const text = ctx.accumulatedText.trim()
                 ? `${ctx.accumulatedText.trim()}\n\n${heartbeat}`
                 : heartbeat;
@@ -417,7 +459,7 @@ export abstract class BaseToolCallAgent<TAction extends BaseAction, TContext> {
         } catch (e) {
             const msg = e instanceof Error ? e.message : String(e);
             console.error('Agent stream error:', e);
-            this.agentLogs.update(logs => [...logs, { role: 'system', text: `Stream Error: ${msg}`, type: 'error' }]);
+            this.agentLogs.update(logs => [...logs, { role: 'system', text: this.say({ key: 'agentLog.streamError', params: { message: msg } }), type: 'error' }]);
             this.isAgentRunning.set(false);
             return null;
         }
@@ -451,11 +493,11 @@ export abstract class BaseToolCallAgent<TAction extends BaseAction, TContext> {
         this.appendModelTurnToHistory('json', ctx);
 
         if (retryCount >= 3) {
-            this.agentLogs.update(logs => [...logs, { role: 'system', text: 'Error parsing JSON response from model after 3 retries. Agent stopped.', type: 'error' }]);
+            this.agentLogs.update(logs => [...logs, { role: 'system', text: this.say({ key: 'agentLog.jsonFailed' }), type: 'error' }]);
             this.isAgentRunning.set(false);
             return;
         }
-        this.agentLogs.update(logs => [...logs, { role: 'system', text: `Error parsing JSON, asking model to retry... (${retryCount + 1}/3)`, type: 'error' }]);
+        this.agentLogs.update(logs => [...logs, { role: 'system', text: this.say({ key: 'agentLog.jsonRetry', params: { count: retryCount + 1 } }), type: 'error' }]);
         this.agentHistory.update(h => [...h, {
             role: 'user',
             parts: [{ text: JSON.stringify({ error: 'Invalid JSON format. Please output ONLY valid JSON matching the schema without any markdown formatting, thought processes, or extra text.' }) }],
@@ -487,6 +529,7 @@ export abstract class BaseToolCallAgent<TAction extends BaseAction, TContext> {
                 ?? 'Pre-terminal validation rejected the response without supplying a reason.';
             this.appendToolResults([{ action: terminalAction, response: { status: 'acknowledged' } }], mode);
             this.agentHistory.update(h => [...h, { role: 'user', parts: [{ text: msg }] }]);
+            if (mode === 'native') this.logUnexecutedCall(ctx, terminalAction);
             this.agentLogs.update(logs => [...logs, { role: 'system', text: msg, type: 'info' }]);
             await this.processAgentTurn(context, 0, turnCount + 1);
             return;
@@ -500,9 +543,9 @@ export abstract class BaseToolCallAgent<TAction extends BaseAction, TContext> {
                 if (commentary && toolMsg.trim() && commentary !== toolMsg.trim()) {
                     return `${commentary}\n\n${toolMsg.trim()}`;
                 }
-                return toolMsg || ctx.accumulatedText || '(no response)';
+                return toolMsg || ctx.accumulatedText || this.say(NO_RESPONSE);
             }
-            return toolMsg || '(no response)';
+            return toolMsg || this.say(NO_RESPONSE);
         })();
 
         this.updateLogAt(ctx.currentLogIndex, e => ({ ...e, text: finalMsg, isToolCall: false }));
@@ -528,6 +571,8 @@ export abstract class BaseToolCallAgent<TAction extends BaseAction, TContext> {
      * call (the terminal handler stops the loop instead). See the
      * `processAgentTurn` split above for the sequencing.
      *
+     * Resolves to whether a call failed.
+     *
      * Lifecycle hooks `onBatchLoopStart` / `onBatchLoopEnd` bracket the
      * per-action loop so subclasses can coalesce per-tool side effects
      * (e.g. file-agent batches its `lastFilesReplaced` signal update so
@@ -537,7 +582,7 @@ export abstract class BaseToolCallAgent<TAction extends BaseAction, TContext> {
     protected async executeBatchActions(
         actions: TAction[], context: TContext, mode: 'native' | 'json', ctx: TurnContext, turnCount = 0,
         hasTerminalAfter = false,
-    ): Promise<void> {
+    ): Promise<boolean> {
         const executed: { action: TAction; response: Record<string, unknown> }[] = [];
 
         const hasUsefulCommentary = mode === 'native' && ctx.accumulatedText.trim().length > 0;
@@ -577,9 +622,8 @@ export abstract class BaseToolCallAgent<TAction extends BaseAction, TContext> {
                 const result = a.action === 'updateTodos'
                     ? this.applyUpdateTodos(a.args)
                     : await this.dispatchTool(a, context);
-                if (result.infoLog) {
-                    this.agentLogs.update(logs => [...logs, { role: 'system', text: result.infoLog!, type: 'info' }]);
-                }
+                const { infoLog } = result;
+                if (infoLog) this.agentLogs.update(logs => [...logs, { role: 'system', text: this.say(infoLog), type: 'info' }]);
                 this.pushToolResultLog(result.response, toolEntry.toolName);
                 executed.push({ action: a, response: result.response });
             }
@@ -596,6 +640,7 @@ export abstract class BaseToolCallAgent<TAction extends BaseAction, TContext> {
         if (!hasTerminalAfter) {
             await this.processAgentTurn(context, 0, turnCount + 1);
         }
+        return executed.some(({ response }) => isFailure(response));
     }
 
     /**
@@ -647,9 +692,10 @@ export abstract class BaseToolCallAgent<TAction extends BaseAction, TContext> {
     }
 
     /**
-     * Append a single user-role message containing all tool responses from
-     * this turn. Native mode emits N functionResponse parts; JSON mode is
-     * single-tool-per-turn so the array is always length 1.
+     * Append tool responses of this turn to its one user-role message, which
+     * holds all of them: providers look for a call's result in the message
+     * right after the call. JSON mode is single-tool-per-turn so the array is
+     * always length 1.
      */
     protected appendToolResults(
         executed: { action: { action: string; callId?: string }; response: Record<string, unknown> }[],
@@ -664,7 +710,12 @@ export abstract class BaseToolCallAgent<TAction extends BaseAction, TContext> {
                     response: e.response,
                 },
             }));
-            this.agentHistory.update(h => [...h, { role: 'user', parts }]);
+            this.agentHistory.update(h => {
+                const last = h.at(-1);
+                return last?.role === 'user' && last.parts.every(p => p.functionResponse)
+                    ? [...h.slice(0, -1), { ...last, parts: [...last.parts, ...parts] }]
+                    : [...h, { role: 'user', parts }];
+            });
         } else {
             this.agentHistory.update(h => [...h, {
                 role: 'user',
@@ -734,6 +785,11 @@ export abstract class BaseToolCallAgent<TAction extends BaseAction, TContext> {
 function readArg(args: unknown, key: string): unknown {
     if (args === null || typeof args !== 'object') return undefined;
     return (args as Record<string, unknown>)[key];
+}
+
+/** Whether a tool's result says that the call failed. */
+export function isFailure(response: Record<string, unknown>): boolean {
+    return 'error' in response || response['status'] === 'error';
 }
 
 /**
