@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
+import { LLMProvider } from '@hcs/llm-core';
+import { AgentPanelStateService } from './agent-panel-state.service';
 import { FileAgentService } from './file-agent.service';
 import { FileAgentSettingsStore, FILE_AGENT_PROFILE_KEY } from './file-agent-settings.store';
 import { KVStore } from '../kv/kv-store';
@@ -17,6 +19,7 @@ function setup(opts: {
   profiles?: { id: string; provider: string; settings: Record<string, unknown> }[];
   providerCaps?: { supportsNativeToolCalls?: boolean };
   probeNativeToolSupport?: (settings: unknown) => Promise<boolean>;
+  generateContentStream?: LLMProvider['generateContentStream'];
 } = {}): {
   svc: FileAgentService;
   kv: InMemoryKVStore;
@@ -31,12 +34,12 @@ function setup(opts: {
     getProvider: () => ({
       getCapabilities: () => ({ supportsNativeToolCalls: !!opts.providerCaps?.supportsNativeToolCalls }),
       probeNativeToolSupport: opts.probeNativeToolSupport,
-      probeParallelToolSupport: undefined
+      probeParallelToolSupport: undefined,
+      generateContentStream: opts.generateContentStream
     })
   };
   // BookRepository / CollectionService / SessionService are only touched by
-  // runAgent's snapshotBooks/Collections — these profile-persistence tests
-  // never invoke runAgent, so stub them out to keep the IndexedDB-backed
+  // runAgent's snapshotBooks/Collections; stubbed to keep the IndexedDB-backed
   // repo from being instantiated under jsdom (no `indexedDB`).
   const bookRepoStub = { list: () => Promise.resolve([]) };
   const collectionsStub = { collections: signal([]), load: () => Promise.resolve() };
@@ -297,5 +300,91 @@ describe('FileAgentService — profile persistence', () => {
     });
     const second = TestBed.inject(FileAgentService);
     expect(second.selectedProfileId()).toBe('p-shared');
+  });
+});
+
+describe('FileAgentService — the story a conversation may read', () => {
+  const NONE = { error: expect.stringMatching(/^No chat history available/) };
+  const STORY = { messages: [expect.objectContaining({ id: 'm1' })] };
+
+  /** The model calls `listChatMessages` once per run, then ends the run with text. */
+  function setupConversation() {
+    let duringRun: () => void = () => undefined;
+    const { svc } = setup({
+      mainChatActive: 'p-1',
+      profiles: [{ id: 'p-1', provider: 'test-provider', settings: {} }],
+      providerCaps: { supportsNativeToolCalls: true },
+      generateContentStream: async function* (_settings, history) {
+        duringRun();
+        if (history.at(-1)?.parts.some(p => p.functionResponse)) yield { text: 'done' };
+        else yield { functionCall: { name: 'listChatMessages', args: {} } };
+      }
+    });
+    const panel = TestBed.inject(AgentPanelStateService);
+
+    return {
+      svc,
+      openEditor: (isNewWorld: boolean) =>
+        panel.registerEditChannel({ isNewWorld, read: () => new Map(), write: () => undefined }),
+      ask: async (whileRunning: () => void = () => undefined) => {
+        duringRun = whileRunning;
+        await svc.runAgent('what happened?', {
+          files: new Map(),
+          chatMessages: [{ id: 'm1', role: 'model', content: 'A tale.' }]
+        });
+        return svc.agentHistory().flatMap(h => h.parts).filter(p => p.functionResponse).at(-1)?.functionResponse?.response;
+      }
+    };
+  }
+
+  it('reads the open Book with no editor and with an ordinary one', async () => {
+    const { openEditor, ask } = setupConversation();
+    expect(await ask()).toMatchObject(STORY);
+    openEditor(false);
+    expect(await ask()).toMatchObject(STORY);
+  });
+
+  it('reads no story while a world is made, nor in follow-ups after its screen is gone', async () => {
+    const { openEditor, ask } = setupConversation();
+    const close = openEditor(true);
+    expect(await ask()).toMatchObject(NONE);
+    close();
+    expect(await ask()).toMatchObject(NONE);
+    openEditor(false);
+    expect(await ask()).toMatchObject(NONE);
+  });
+
+  it('reads the open Book again once the conversation is cleared', async () => {
+    const { svc, openEditor, ask } = setupConversation();
+    const close = openEditor(true);
+    await ask();
+    close();
+    svc.clearHistory();
+    expect(await ask()).toMatchObject(STORY);
+  });
+
+  it('stays without a story when clearing is refused during a run', async () => {
+    const { svc, openEditor, ask } = setupConversation();
+    const close = openEditor(true);
+    await ask(() => svc.clearHistory());
+    close();
+    expect(await ask()).toMatchObject(NONE);
+  });
+
+  it('reads the made world once it is the open Book', async () => {
+    const { svc, openEditor, ask } = setupConversation();
+    const close = openEditor(true);
+    await ask();
+    svc.newWorldOpenedAsBook();
+    close();
+    expect(await ask()).toMatchObject(STORY);
+  });
+
+  it('keeps the other Book out of a run that was going when the world was started', async () => {
+    const { svc, openEditor, ask } = setupConversation();
+    openEditor(true);
+    const running = ask();
+    svc.newWorldOpenedAsBook();
+    expect(await running).toMatchObject(NONE);
   });
 });

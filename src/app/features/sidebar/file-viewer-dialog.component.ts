@@ -225,6 +225,7 @@ export class FileViewerDialogComponent implements OnDestroy {
     // any agent run — they see live unsaved edits and writes land here so
     // user's existing Save Changes flow handles persistence.
     this.unregisterEditChannel = this.panelState.registerEditChannel({
+      isNewWorld: !!this.data.createWorldMode,
       read: () => this.data.files,
       write: (fileName, content) => {
         this.editorRef()?.updateFileContent(fileName, content);
@@ -677,6 +678,7 @@ export class FileViewerDialogComponent implements OnDestroy {
       await this.session.createSceneBook(worldName, this.data.files);
       await this.engine.startSession();
       this.unsavedFiles.set(new Set());
+      this.fileAgentService.newWorldOpenedAsBook();
       this.dialogRef.close(true);
     } catch (err) {
       console.error('Start game failed:', err);

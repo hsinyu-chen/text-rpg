@@ -280,8 +280,19 @@ export class FileAgentService extends ReadOnlyAgent<ParsedAction, FileAgentConte
     this.capability.syncToolCallModeForProfile(profileId);
   }
 
-  // clearHistory is inherited from BaseToolCallAgent — no file-agent-specific
-  // signals need clearing beyond what the base resets.
+  /** True while the conversation is about a world being made, so the open Book's chat history stays out of it. */
+  private isNewWorldConversation = false;
+
+  override clearHistory(): void {
+    if (this.isAgentRunning()) return;
+    super.clearHistory();
+    this.isNewWorldConversation = false;
+  }
+
+  /** The made world is the open Book now, so its chat history belongs to the conversation. */
+  newWorldOpenedAsBook(): void {
+    this.isNewWorldConversation = false;
+  }
 
   async runAgent(prompt: string, input: FileAgentRunInput): Promise<void> {
     if (!prompt || this.isAgentRunning() || this.isBlockedBySave()) return;
@@ -298,6 +309,9 @@ export class FileAgentService extends ReadOnlyAgent<ParsedAction, FileAgentConte
 
     this.abortController = new AbortController();
     this.isAgentRunning.set(true);
+    if (this.panelState.editChannel()?.isNewWorld) this.isNewWorldConversation = true;
+    // Settled before any await: starting the world lifts the flag, while `input` still holds the other Book's messages.
+    const chatMessages = this.isNewWorldConversation ? [] : input.chatMessages;
     // generatedTokenCount / generatedChunkCount / promptProgress get reset
     // per-turn at the top of BaseToolCallAgent.processAgentTurn.
     this.agentLogs.update(logs => [...logs, { role: 'user', text: prompt, type: 'info' }]);
@@ -328,6 +342,7 @@ export class FileAgentService extends ReadOnlyAgent<ParsedAction, FileAgentConte
     ]);
     const augmentedContext: FileAgentContext = {
       ...input,
+      chatMessages,
       onFileReplaced: input.onFileReplaced ?? this.defaultOnFileReplaced,
       proposers: input.proposers ?? this.defaultProposers(),
       uiMap: input.uiMap ?? (() => this.hintRegistry.buildUiMap()),

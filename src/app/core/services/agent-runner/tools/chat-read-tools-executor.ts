@@ -22,7 +22,7 @@ export interface ChatReadContext {
     chatMessages?: ChatMessage[];
 }
 
-const NO_CHAT_HISTORY = 'No chat history available. The agent is running outside an in-game session (e.g. world creation mode) or no turns have been played yet.';
+const NO_CHAT_HISTORY = 'No chat history available. The agent is running outside an in-game session (e.g. world creation mode) or no turns have been played yet. A conversation that began with making a world stays without the chat history of any Book until the user clears it.';
 
 /**
  * Dispatcher for the chat-read tool family. Returns null for actions outside

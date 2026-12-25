@@ -7,6 +7,8 @@ import { KVStore } from '../kv/kv-store';
  * this so file-viewer's existing Save flow stays the single persistence path.
  */
 export interface AgentEditChannel {
+  /** True when the files are of a world being made, which is no part of the open Book. */
+  readonly isNewWorld: boolean;
   /** Returns the buffer's current view of every loaded file (Monaco-mirrored). */
   read: () => Map<string, string>;
   /** Apply an edit to the buffer (Monaco update + unsaved-flag bookkeeping). */
