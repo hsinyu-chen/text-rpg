@@ -566,7 +566,7 @@ export const zhTW: TranslationDict = {
     settings: {
         title: '設定',
         interfaceLanguage: '介面語言',
-        interfaceLanguageHint: '只影響選單、對話框與聊天介面的標籤。',
+        interfaceLanguageHint: '選單、對話框與聊天介面的標籤。還沒有故事時,故事語言會跟著它。',
         outputLanguage: '故事語言',
         outputLanguageHint: '影響 AI 寫故事使用的語言。',
         systemDefault: '跟隨系統',

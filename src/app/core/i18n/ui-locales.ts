@@ -37,6 +37,13 @@ export type InterfaceLanguageSetting = 'system' | UiLocaleId;
 export const VALID_INTERFACE_LANGUAGE_VALUES: ReadonlySet<string> =
     new Set<string>(['system', ...UI_LOCALES.map(l => l.id)]);
 
+/** The locale the interface is in with `setting`. */
+export function resolveUiLocale(setting: InterfaceLanguageSetting, window: Window): UiLocaleId {
+    if (setting !== 'system') return setting;
+    const browser = window.navigator.language.toLowerCase();
+    return UI_LOCALES.find(l => l.matchPrefixes.some(p => browser.startsWith(p)))?.id ?? FALLBACK_UI_LOCALE_ID;
+}
+
 export function isValidInterfaceLanguage(value: unknown): value is InterfaceLanguageSetting {
     return typeof value === 'string' && VALID_INTERFACE_LANGUAGE_VALUES.has(value);
 }

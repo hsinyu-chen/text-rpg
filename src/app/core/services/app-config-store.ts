@@ -1,6 +1,14 @@
-import { Injectable, inject, signal } from '@angular/core';
-import { isValidInterfaceLanguage, type InterfaceLanguageSetting } from '../i18n/ui-locales';
+import { Injectable, computed, inject, signal } from '@angular/core';
+import { isValidInterfaceLanguage, resolveUiLocale, type InterfaceLanguageSetting, type UiLocaleId } from '../i18n/ui-locales';
 import { KVStore } from './kv/kv-store';
+import { WINDOW } from '../tokens/window.token';
+
+const STORY_LANGUAGE_OF: Record<UiLocaleId, string> = { 'zh-TW': 'Traditional Chinese', en: 'English' };
+
+/** `default` stands for Traditional Chinese in stored settings and in those of other devices. */
+function namedLanguage(value: string): string {
+    return value === 'default' ? STORY_LANGUAGE_OF['zh-TW'] : value;
+}
 
 export interface AppConfigShape {
     fontSize?: number;
@@ -70,6 +78,7 @@ function parseInterfaceLanguage(raw: string | null): InterfaceLanguageSetting {
 @Injectable({ providedIn: 'root' })
 export class AppConfigStore {
     private kv = inject(KVStore);
+    private window = inject(WINDOW);
 
     // Internal writable signals — only the store's own load/patch can mutate.
     private _fontSize = signal<number | undefined>(undefined);
@@ -81,7 +90,7 @@ export class AppConfigStore {
     private _enableAdultDeclaration = signal<boolean>(true);
     private _engineMode = signal<'single' | 'two-call'>('single');
     private _exchangeRate = signal<number>(30);
-    private _outputLanguage = signal<string>('default');
+    private _outputLanguage = signal<string | null>(null);
     private _interfaceLanguage = signal<InterfaceLanguageSetting>('system');
     private _smartContextTurns = signal<number>(10);
     private _contextMode = signal<ContextMode>('smart');
@@ -100,7 +109,16 @@ export class AppConfigStore {
     readonly enableAdultDeclaration = this._enableAdultDeclaration.asReadonly();
     readonly engineMode = this._engineMode.asReadonly();
     readonly exchangeRate = this._exchangeRate.asReadonly();
-    readonly outputLanguage = this._outputLanguage.asReadonly();
+    /** The language stories are written in; the interface's as long as {@link isOutputLanguageChosen} is false. */
+    readonly outputLanguage = computed(() => this._outputLanguage()
+        ?? STORY_LANGUAGE_OF[resolveUiLocale(this._interfaceLanguage(), this.window)]);
+    readonly isOutputLanguageChosen = computed(() => this._outputLanguage() !== null);
+
+    /** The story language as it is stored now, by another tab too. */
+    storedOutputLanguage(): string | null {
+        return this.kv.get(KEYS.outputLanguage) || null;
+    }
+
     readonly interfaceLanguage = this._interfaceLanguage.asReadonly();
     readonly smartContextTurns = this._smartContextTurns.asReadonly();
     readonly contextMode = this._contextMode.asReadonly();
@@ -143,7 +161,7 @@ export class AppConfigStore {
         }
 
         const lang = this.kv.get(KEYS.outputLanguage);
-        if (lang) this._outputLanguage.set(lang);
+        if (lang) this._outputLanguage.set(namedLanguage(lang));
 
         this._interfaceLanguage.set(parseInterfaceLanguage(this.kv.get(KEYS.interfaceLanguage)));
 
@@ -207,8 +225,9 @@ export class AppConfigStore {
             this.kv.set(KEYS.exchangeRate, String(partial.exchangeRate));
         }
         if (partial.outputLanguage !== undefined) {
-            this._outputLanguage.set(partial.outputLanguage);
-            this.kv.set(KEYS.outputLanguage, partial.outputLanguage);
+            const language = namedLanguage(partial.outputLanguage);
+            this._outputLanguage.set(language);
+            this.kv.set(KEYS.outputLanguage, language);
         }
         if (partial.interfaceLanguage !== undefined) {
             this._interfaceLanguage.set(partial.interfaceLanguage);

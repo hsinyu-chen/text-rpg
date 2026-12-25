@@ -19,6 +19,7 @@ import { WINDOW } from './core/tokens/window.token';
 import { LoadingService } from './core/services/loading.service';
 import { LLMProviderInitService } from './core/services/llm-provider-init.service';
 import { SyncProviderInitService } from './core/services/sync/sync-provider-init.service';
+import { StoryLanguageService } from './core/services/story-language.service';
 import { SyncService } from './core/services/sync/sync.service';
 import { AutoSyncNoticeService, type AutoSyncNotice } from './core/services/sync/auto-sync-notice.service';
 import { syncConflictText } from './core/services/sync/sync-conflict-text';
@@ -80,6 +81,7 @@ export class AppComponent {
   private providerInit = inject(LLMProviderInitService);
   private syncProviderInit = inject(SyncProviderInitService);
   private sync = inject(SyncService);
+  private storyLanguage = inject(StoryLanguageService);
   private autoSyncNotices = inject(AutoSyncNoticeService);
   idleService = inject(IdleService);
   // Eagerly construct so its effect() registers and holds a screen wake lock
@@ -123,6 +125,7 @@ export class AppComponent {
     void migrationService.runMigrations()
       .then(() => this.providerInit.initialize())
       .then(async () => {
+        await this.storyLanguage.settleAtStart();
         await this.engine.init();
         await this.session.init();
         // Re-reads the file_store that init's load filled and saves the Book as loaded; bumpTimestamp=false, as nothing changed.

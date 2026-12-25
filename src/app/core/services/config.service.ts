@@ -101,16 +101,17 @@ export class ConfigService {
      * truth (localStorage + signals in lock-step); other services read live
      * from there, so no IDB mirror is required.
      *
-     * The settings dialog always passes the story language, changed or not, and
+     * The settings dialog passes the story language, changed or not, once one is chosen, and
      * may just have switched the active LLM profile: the KB hash covers the
      * model, and "save the act" uses the server cache unchecked, so a cache of
      * the previous model has to go here. The prompts load again even in the same
      * language, which retries a load that failed.
      */
     async saveConfig(genConfig: Partial<AppConfigShape>) {
+        const language = this.appConfig.outputLanguage();
         this.appConfig.patch(genConfig);
 
-        if (genConfig.outputLanguage !== undefined) {
+        if (genConfig.outputLanguage !== undefined || this.appConfig.outputLanguage() !== language) {
             await this.session.refreshKnowledgeBase();
             await this.injection.loadDynamicInjectionSettings();
         }

@@ -5,7 +5,7 @@ import { ZH_TW_LOCALE } from './zh-tw';
 export const LOCALES: Record<string, AppLocale> = {
     'English': EN_US_LOCALE,
     'Traditional Chinese': ZH_TW_LOCALE,
-    'default': ZH_TW_LOCALE // Default to Traditional Chinese as per existing system
+    'default': ZH_TW_LOCALE
 };
 
 export const getLocale = (lang: string | undefined): AppLocale => {
@@ -28,13 +28,7 @@ export const getLangFolder = (lang: string | undefined): string => {
  * Gets the list of available languages for UI selection.
  */
 export const getLanguagesList = () => {
-    return [
-        { value: 'default', label: 'Default (System Native)' },
-        ...Object.entries(LOCALES)
-            .filter(([key]) => key !== 'default')
-            .map(([key, locale]) => ({
-                value: key,
-                label: locale.label
-            }))
-    ];
+    return Object.entries(LOCALES)
+        .filter(([key]) => key !== 'default')
+        .map(([key, locale]) => ({ value: key, label: locale.label }));
 };

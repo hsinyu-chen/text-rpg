@@ -410,7 +410,7 @@ On first launch, configure via the Settings panel:
 *   **API Key**: Google Gemini API Key.
 *   **Model ID**: Supports `gemini-3-pro-preview`, `gemini-3-flash-preview`, etc.
 *   **Exchange Rate**: For real-time cost estimation.
-*   **Output Language**: Select AI output language (Traditional Chinese, English).
+*   **Story Language**: The language the AI writes in (Traditional Chinese, English, or one you type); without a story yet, it follows the interface language.
 
 > [!TIP]
 > **Cost Optimization**: When using Gemini models, it is highly recommended to enable **Explicit Context Caching** in `Settings` -> `Gemini Provider` to reduce costs for long sessions.
@@ -482,7 +482,7 @@ To enable Google Drive sync, you must provide your own GCP OAuth credentials:
 
 ### Language Switching
 
-TextRPG splits language into **two independent settings**:
+TextRPG splits language into **two settings**, independent of each other once you have a story:
 
 #### 1. Interface Language (UI chrome)
 *   **Location**: Settings → Game Settings → Interface Language
@@ -493,7 +493,8 @@ TextRPG splits language into **two independent settings**:
 
 #### 2. Story (Output) Language (LLM-bound)
 *   **Location**: Settings → Game Settings → Story Language
-*   **Values**: free-form — preset labels (`Traditional Chinese`, `English`), `default`, or a user-typed custom string (e.g. `Klingon`); the LLM is told to write in whatever string this resolves to
+*   **Default**: as long as you have no story, the interface language; your first story settles it
+*   **Values**: free-form — preset labels (`Traditional Chinese`, `English`) or a user-typed custom string (e.g. `Klingon`); the LLM is told to write in whatever string this resolves to
 *   **Affected areas**:
     *   AI-generated story content language
     *   Structured outputs like `summary`, `inventory_log`, `quest_log`, `world_log`
@@ -503,7 +504,7 @@ TextRPG splits language into **two independent settings**:
     *   AI World Generator: Quick Presets, identities, blank world template directory (`blank_world_zh` / `blank_world_en`), and the world-generation prompt template (`create_world_prompt_zh.md` / `create_world_prompt_en.md`)
 
 #### 3. Mixed-Language Combinations
-The two settings are deliberately decoupled, so a Chinese-native user practising English can pair `Interface Language = 繁體中文` with `Story Language = English` (or vice versa) without the UI fighting them.
+Once there is a story, the two settings are deliberately decoupled, so a Chinese-native user practising English can pair `Interface Language = 繁體中文` with `Story Language = English` (or vice versa) without the UI fighting them.
 
 > [!WARNING]
 > Changing **Story Language** mid-campaign is still risky — historical messages keep their original language, character/place names may diverge across the seam, and a scenario file ships in only one language. Pick the story language before starting a new game; switch interface language whenever.

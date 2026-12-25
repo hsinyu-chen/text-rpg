@@ -147,4 +147,18 @@ describe('ConfigService.saveConfig', () => {
         expect(state.kbCacheName()).toBe('cache');
         expect(fetchFile).not.toHaveBeenCalled();
     });
+
+    it('loads the prompts again when the story language follows the interface into another one', async () => {
+        const save = (interfaceLanguage: 'en' | 'zh-TW') => tab.act(() => tab.app.get(ConfigService).saveConfig({ interfaceLanguage }));
+        await save('en');
+        fetchFile.mockClear();
+
+        await save('zh-TW');
+        expect(tab.app.get(AppConfigStore).outputLanguage()).toBe('Traditional Chinese');
+        expect(fetchFile).toHaveBeenCalled();
+        fetchFile.mockClear();
+
+        await save('zh-TW');
+        expect(fetchFile).not.toHaveBeenCalled();
+    });
 });

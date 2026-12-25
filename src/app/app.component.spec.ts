@@ -21,6 +21,7 @@ import { MigrationService } from './core/services/migration.service';
 import { SessionService } from './core/services/session.service';
 import { AutoSyncNoticeService, type AutoSyncNotice } from './core/services/sync/auto-sync-notice.service';
 import { SyncProviderInitService } from './core/services/sync/sync-provider-init.service';
+import { StoryLanguageService } from './core/services/story-language.service';
 import { SyncService } from './core/services/sync/sync.service';
 import type { SyncConflict, SyncError } from './core/services/sync/sync.types';
 import { WakeLockService } from './core/services/wake-lock.service';
@@ -30,7 +31,7 @@ import { EmbeddedAgentSlotService } from './shared/components/agent-console/embe
 // Resolving the template's deferred screensavers imports Phaser, which draws on a canvas jsdom does not have.
 vi.mock('phaser', () => ({ default: { Scene: class {} } }));
 
-type Step = 'init' | 'loadFiles' | 'bootSync' | 'startSession';
+type Step = 'storyLanguage' | 'prompts' | 'init' | 'loadFiles' | 'bootSync' | 'startSession';
 
 function deferred() {
     let resolve!: () => void;
@@ -73,7 +74,7 @@ async function create(opts: {
         idle: vi.fn(async () => { await opts.idle?.(); }),
         currentBookId: signal<string | null>(opts.currentBookId === undefined ? 'b1' : opts.currentBookId),
     };
-    const engine = { init: vi.fn(async () => undefined), startSession: step('startSession') };
+    const engine = { init: vi.fn(async () => { await opts.steps?.prompts?.(); }), startSession: step('startSession') };
     const sync = { bootSync: step('bootSync'), remoteUpdateAvailable: signal<{ bookId: string; remoteModifiedAt: number } | null>(null) };
     const autoSync = { notice: signal<AutoSyncNotice | null>(null) };
     const status = signal(opts.status ?? 'idle');
@@ -95,6 +96,7 @@ async function create(opts: {
             { provide: I18nService, useValue: { translate: (k: string, p?: Record<string, unknown>) => (p ? [k, ...Object.values(p)].join('|') : k) } },
             { provide: LLMProviderInitService, useValue: { initialize: vi.fn(async () => undefined) } },
             { provide: SyncProviderInitService, useValue: { initialize: vi.fn() } },
+            { provide: StoryLanguageService, useValue: { settleAtStart: async () => { await opts.steps?.storyLanguage?.(); } } },
             { provide: SyncService, useValue: sync },
             { provide: AutoSyncNoticeService, useValue: autoSync },
             { provide: IdleService, useValue: {} },
@@ -117,6 +119,18 @@ describe('AppComponent startup', () => {
     afterEach(() => {
         vi.useRealTimers();
         vi.restoreAllMocks();
+    });
+
+    it('loads the prompts once the story language is settled', async () => {
+        const settled = deferred();
+        const prompts = vi.fn(async () => undefined);
+        await create({ steps: { storyLanguage: () => settled.promise, prompts } });
+        await flush();
+        expect(prompts).not.toHaveBeenCalled();
+
+        settled.resolve();
+        await flush();
+        expect(prompts).toHaveBeenCalledOnce();
     });
 
     it('starts the boot sync once session.init and loadFiles(\'stored\', false) have both resolved', async () => {

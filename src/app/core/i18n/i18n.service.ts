@@ -2,7 +2,7 @@ import { Injectable, computed, inject } from '@angular/core';
 import { AppConfigStore } from '../services/app-config-store';
 import { WINDOW } from '../tokens/window.token';
 import {
-    FALLBACK_UI_LOCALE_ID,
+    resolveUiLocale,
     UI_LOCALES,
     type TranslationDict,
     type UiLocaleId,
@@ -16,10 +16,7 @@ export class I18nService {
     private window = inject(WINDOW);
 
     /** Resolved active language. Tracks `interfaceLanguage` and resolves `'system'`. */
-    readonly currentLang = computed<UiLocaleId>(() => {
-        const setting = this.appConfig.interfaceLanguage();
-        return setting === 'system' ? this.resolveSystemLang() : setting;
-    });
+    readonly currentLang = computed<UiLocaleId>(() => resolveUiLocale(this.appConfig.interfaceLanguage(), this.window));
 
     /**
      * Active dictionary, memoized via `computed` so the `pure: false` pipe's
@@ -31,11 +28,5 @@ export class I18nService {
     /** The text at the dotted `key` in the active language; see {@link translateIn}. */
     translate(key: string, params?: ParamsBag): string {
         return translateIn(this.currentDict(), key, params);
-    }
-
-    private resolveSystemLang(): UiLocaleId {
-        const browser = this.window.navigator.language.toLowerCase();
-        return UI_LOCALES.find(l => l.matchPrefixes.some(p => browser.startsWith(p)))?.id
-            ?? FALLBACK_UI_LOCALE_ID;
     }
 }

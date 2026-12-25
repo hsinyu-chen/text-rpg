@@ -26,9 +26,30 @@ describe('AppConfigStore.load', () => {
         expect(store.enableAdultDeclaration()).toBe(true);
         expect(store.engineMode()).toBe('single');
         expect(store.exchangeRate()).toBe(30);
-        expect(store.outputLanguage()).toBe('default');
+        expect(store.isOutputLanguageChosen()).toBe(false);
         expect(store.interfaceLanguage()).toBe('system');
         expect(store.smartContextTurns()).toBe(10);
+    });
+
+    it('has the story language follow the interface as long as none is chosen', () => {
+        const { store } = setup({ app_interface_language: 'zh-TW' });
+        expect(store.outputLanguage()).toBe('Traditional Chinese');
+
+        store.patch({ interfaceLanguage: 'en' });
+        expect(store.outputLanguage()).toBe('English');
+
+        store.patch({ outputLanguage: 'Japanese' });
+        store.patch({ interfaceLanguage: 'zh-TW' });
+        expect([store.outputLanguage(), store.isOutputLanguageChosen()]).toEqual(['Japanese', true]);
+    });
+
+    it('takes a stored `default` for Traditional Chinese, whatever the interface', () => {
+        const { store, kv } = setup({ app_interface_language: 'en', app_output_language: 'default' });
+        expect([store.outputLanguage(), store.isOutputLanguageChosen()]).toEqual(['Traditional Chinese', true]);
+
+        store.patch({ outputLanguage: 'English' });
+        store.patch({ outputLanguage: 'default' });
+        expect([store.outputLanguage(), kv.get('app_output_language')]).toEqual(['Traditional Chinese', 'Traditional Chinese']);
     });
 
     it('accepts registered interfaceLanguage ids and falls back to system on garbage', () => {

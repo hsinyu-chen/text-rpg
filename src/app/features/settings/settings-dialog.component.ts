@@ -1,4 +1,4 @@
-import { Component, inject, signal, computed } from '@angular/core';
+import { Component, inject, linkedSignal, signal, computed } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { MatDialog, MatDialogModule, MatDialogRef } from '@angular/material/dialog';
 import { MatButtonModule } from '@angular/material/button';
@@ -94,9 +94,10 @@ export class SettingsDialogComponent {
   enabledSaveAgents = signal<ReadonlySet<string>>(new Set());
   /** Local edit copy of per-agent profile overrides; persisted on Save. */
   saveAgentProfileIds = signal<Record<string, string>>({});
-  outputLanguage = signal('default');
-  customOutputLanguage = signal('');
   languages: { value: string; label: string }[] = getLanguagesList();
+  // A story language stored while the dialog is open, such as that of the first Book a sync brings, replaces the draft.
+  outputLanguage = linkedSignal(() => (this.isListedLanguage(this.appConfig.outputLanguage()) ? this.appConfig.outputLanguage() : 'custom'));
+  customOutputLanguage = linkedSignal(() => (this.isListedLanguage(this.appConfig.outputLanguage()) ? '' : this.appConfig.outputLanguage()));
 
   /**
    * UI-language picker — closed set: 'system' ∪ registered locale ids. The
@@ -175,16 +176,11 @@ export class SettingsDialogComponent {
     this.enabledSaveAgents.set(new Set(this.saveSettings.enabledSaveAgents()));
     this.saveAgentProfileIds.set({ ...this.saveSettings.saveAgentProfileIds() });
 
-    const lang = this.appConfig.outputLanguage();
-    const isPresetLang = this.languages.some(l => l.value === lang);
-    if (!isPresetLang && lang !== 'default') {
-      this.outputLanguage.set('custom');
-      this.customOutputLanguage.set(lang);
-    } else {
-      this.outputLanguage.set(lang);
-    }
-
     this.interfaceLanguage.set(this.appConfig.interfaceLanguage());
+  }
+
+  private isListedLanguage(language: string): boolean {
+    return this.languages.some(l => l.value === language);
   }
 
   isSaveAgentEnabled(id: string): boolean {
@@ -237,6 +233,8 @@ export class SettingsDialogComponent {
       this.providerRegistry.setActiveProfile(pickedId);
     }
 
+    const storyLanguage = this.outputLanguage() === 'custom' ? this.customOutputLanguage() : this.outputLanguage();
+    const isStoryLanguageLeft = !this.appConfig.isOutputLanguageChosen() && storyLanguage === this.appConfig.outputLanguage();
     const commonConfig = {
       fontSize: this.fontSize(),
       fontFamily: this.fontFamily() === 'custom' ? this.customFontName() : this.fontFamily(),
@@ -249,7 +247,7 @@ export class SettingsDialogComponent {
       engineMode: this.engineMode(),
       cotDefaultExpanded: this.cotDefaultExpanded(),
       analysisDefaultExpanded: this.analysisDefaultExpanded(),
-      outputLanguage: this.outputLanguage() === 'custom' ? this.customOutputLanguage() : this.outputLanguage(),
+      outputLanguage: isStoryLanguageLeft ? undefined : storyLanguage,
       interfaceLanguage: this.interfaceLanguage()
     };
 

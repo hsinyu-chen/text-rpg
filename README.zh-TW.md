@@ -409,7 +409,7 @@ npm run desktop
 *   **API Key**: Google Gemini API Key.
 *   **Model ID**: 支援 `gemini-3-pro-preview`, `gemini-3-flash-preview` 等模型。
 *   **Exchange Rate**: 用於即時成本估算的匯率。
-*   **Output Language**: 選擇 AI 輸出語言（繁體中文、英文）。
+*   **故事語言**: AI 寫故事使用的語言（繁體中文、英文，或自己填）；還沒有故事時跟著介面語言。
 
 > [!TIP]
 > **成本優化建議**：使用 Gemini 模型時，強烈建議在 `Settings` -> `Gemini Provider` 中啟用 **Explicit Context Caching** (顯式上下文快取)，以大幅降低長窗口遊玩的 Token 費用。
@@ -481,7 +481,7 @@ npm run build:desktop
 
 ### 語系切換
 
-TextRPG 將語言拆成**兩個獨立設定**：
+TextRPG 將語言拆成**兩個設定**，有了故事之後互不影響：
 
 #### 1. 介面語言（UI Chrome）
 *   **位置**：Settings → Game Settings → Interface Language
@@ -492,7 +492,8 @@ TextRPG 將語言拆成**兩個獨立設定**：
 
 #### 2. 故事（輸出）語言（LLM 綁定）
 *   **位置**：Settings → Game Settings → Story Language
-*   **可選值**：自由字串 —— 可從預設清單選（`Traditional Chinese`、`English`）、`default`，或自填任意字串（如 `Klingon`）；LLM 會被告知用該字串對應的語言寫故事
+*   **預設**：還沒有故事時跟著介面語言，有了第一個故事就固定下來
+*   **可選值**：自由字串 —— 可從預設清單選（`Traditional Chinese`、`English`），或自填任意字串（如 `Klingon`）；LLM 會被告知用該字串對應的語言寫故事
 *   **影響範圍**：
     *   AI 生成的故事內容語言
     *   `summary`、`inventory_log`、`quest_log`、`world_log` 等結構化輸出
@@ -502,7 +503,7 @@ TextRPG 將語言拆成**兩個獨立設定**：
     *   AI 世界生成器：Quick Preset、身份清單、空白世界模板資料夾（`blank_world_zh` / `blank_world_en`）以及世界生成 Prompt 模板（`create_world_prompt_zh.md` / `create_world_prompt_en.md`）
 
 #### 3. 混合語言組合
-這兩個設定是**故意解耦**的，所以中文母語的使用者想練英文時可以設定 `Interface Language = 繁體中文` + `Story Language = English`（或反過來）而不會打架。
+有了故事之後，這兩個設定是**故意解耦**的，所以中文母語的使用者想練英文時可以設定 `Interface Language = 繁體中文` + `Story Language = English`（或反過來）而不會打架。
 
 > [!WARNING]
 > 不過劇情中途切換 **Story Language** 仍有風險：歷史訊息保留原語言、角色名/地名可能在切換點前後不一致，劇本檔本身也只有一種語言版本。建議在開新遊戲前就先決定好故事語言；介面語言可以隨時切。

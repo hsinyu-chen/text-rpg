@@ -566,7 +566,7 @@ export const en: TranslationDict = {
     settings: {
         title: 'Configuration',
         interfaceLanguage: 'Interface Language',
-        interfaceLanguageHint: 'Affects menus, dialogs, and chat UI chrome only.',
+        interfaceLanguageHint: 'For menus, dialogs, and chat UI chrome. Until there is a story, the story language follows it.',
         outputLanguage: 'Story Language',
         outputLanguageHint: 'Affects what language the AI writes the story in.',
         systemDefault: 'Follow system',
