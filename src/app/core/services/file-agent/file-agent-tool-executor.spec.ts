@@ -1334,6 +1334,18 @@ describe('foldStats', () => {
     expect(r.response).toMatchObject({ result: expect.stringMatching(/"nope" was not found/) });
   });
 
+  it.each([undefined, 'm1'])('tells no value when the chat is not available (messageId %s)', (messageId) => {
+    const { context } = makeContext({ [STATS_FILE]: STATS_YAML });
+    const r = run({ action: 'foldStats', args: { reason: 'r', messageId } }, context);
+    expect(r.response).toEqual({ result: expect.stringMatching(/^The current stat values cannot be told/) });
+  });
+
+  it('returns the base values when there is no conversation yet', () => {
+    const { context } = makeContext({ [STATS_FILE]: STATS_YAML }, []);
+    const r = run({ action: 'foldStats', args: { reason: 'r' } }, context);
+    expect(r.response).toEqual({ result: 'hp: 100 (0–100)\ngold: 50\naffinity: { 王大福: 40 } (0–100)' });
+  });
+
   it('succeeds in readOnly mode (foldStats is a read, not blocked by the write-gate)', () => {
     const { context } = makeContext({ [STATS_FILE]: STATS_YAML }, statChat());
     context.readOnly = true;

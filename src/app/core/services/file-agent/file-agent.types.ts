@@ -84,9 +84,9 @@ export interface FileAgentContext {
   /**
    * In-game chat snapshot for the chat-aware tools (listChatMessages,
    * searchChatMessages, readChatMessage, readTurnLogs). Snapshot, not signal —
-   * the agent turn is short and the executor is synchronous. Omit (or pass
-   * an empty array) when no game is active, e.g. createWorldMode: chat-aware
-   * tools degrade to a "no chat history available" error.
+   * the agent turn is short and the executor is synchronous. Empty means there
+   * is no conversation (a world being made has none); omitted means there may be
+   * one that this agent conversation does not get to read.
    */
   chatMessages?: ChatMessage[];
   /** Resolved UI locale id (e.g. "zh-TW", "en") — the language the agent should respond IN. Surfaced in the system prompt so the agent doesn't have to guess from the user message. */

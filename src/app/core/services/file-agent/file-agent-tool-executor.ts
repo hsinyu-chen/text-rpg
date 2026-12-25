@@ -564,6 +564,7 @@ function listCollections(_args: ListCollectionsArgs, context: FileAgentContext):
 const NO_STATS_LEDGER = 'This book has no numeric-stats ledger (no stats YAML file), so there is nothing to fold. Explain the numeric-stats system in general terms and, if the user wants to track numbers, point them to building a stats YAML — there is no current value to report.';
 const MALFORMED_STATS_YAML = 'The stats YAML is malformed (it failed to parse) and cannot be folded. Tell the user their stats ledger has a YAML syntax error that must be fixed before any current value can be computed, and point them to the file-viewer to repair it.';
 const EMPTY_STATS_LEDGER = 'The stats ledger exists but defines no stats yet, so there is nothing to fold. Tell the user their stats YAML has no stats defined and offer to help them add some — there is no current value to report yet.';
+const STATS_WITHOUT_CHAT = 'The current stat values cannot be told: they come from the chat history, which is not available to this conversation. Do NOT report the baseline values in the stats YAML as current. Tell the user that clearing the conversation with the assistant starts one that can tell them.';
 
 function foldStats(args: FoldStatsArgs, context: FileAgentContext): ToolExecutionResult {
   const content = getStatsYamlContent(context.files);
@@ -578,9 +579,10 @@ function foldStats(args: FoldStatsArgs, context: FileAgentContext): ToolExecutio
   if (Object.keys(parsed.stats).length === 0) {
     return { response: { result: EMPTY_STATS_LEDGER } };
   }
+  if (!context.chatMessages) return { response: { result: STATS_WITHOUT_CHAT } };
   const baseline = buildStatBaseline(parsed);
 
-  let msgs = context.chatMessages ?? [];
+  let msgs = context.chatMessages;
   const messageId = typeof args.messageId === 'string' ? args.messageId.trim() : '';
   if (messageId.length > 0) {
     const index = msgs.findIndex(m => m.id === messageId);

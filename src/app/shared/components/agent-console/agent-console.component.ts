@@ -66,7 +66,7 @@ export class AgentConsoleComponent implements OnDestroy {
   // Inputs
   files = input.required<Map<string, string>>();
   initialPrompt = input<string>('');
-  /** Optional in-game chat snapshot for chat-aware tools. Omit (or pass undefined) when no game is active — chat-aware tools degrade with a "no chat history available" error. */
+  /** Optional in-game chat snapshot for chat-aware tools. Empty and omitted differ as on `FileAgentContext.chatMessages`. */
   chatMessages = input<ChatMessage[] | undefined>(undefined);
   /** When true, write tools are rejected at the executor and the prompt notes the read-only constraint. Used on the main-screen surface where there is no editor view to review edits. */
   readOnly = input<boolean>(false);

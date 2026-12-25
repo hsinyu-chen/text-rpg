@@ -307,8 +307,8 @@ describe('FileAgentService — the story a conversation may read', () => {
   const NONE = { error: expect.stringMatching(/^No chat history available/) };
   const STORY = { messages: [expect.objectContaining({ id: 'm1' })] };
 
-  /** The model calls `listChatMessages` once per run, then ends the run with text. */
-  function setupConversation() {
+  /** The model calls `tool` once per run, then ends the run with text. */
+  function setupConversation(tool = 'listChatMessages') {
     let duringRun: () => void = () => undefined;
     const { svc } = setup({
       mainChatActive: 'p-1',
@@ -317,7 +317,7 @@ describe('FileAgentService — the story a conversation may read', () => {
       generateContentStream: async function* (_settings, history) {
         duringRun();
         if (history.at(-1)?.parts.some(p => p.functionResponse)) yield { text: 'done' };
-        else yield { functionCall: { name: 'listChatMessages', args: {} } };
+        else yield { functionCall: { name: tool, args: {} } };
       }
     });
     const panel = TestBed.inject(AgentPanelStateService);
@@ -329,8 +329,8 @@ describe('FileAgentService — the story a conversation may read', () => {
       ask: async (whileRunning: () => void = () => undefined) => {
         duringRun = whileRunning;
         await svc.runAgent('what happened?', {
-          files: new Map(),
-          chatMessages: [{ id: 'm1', role: 'model', content: 'A tale.' }]
+          files: new Map([['0.Stats.yaml', 'stats:\n  hp:\n    value: 100\n']]),
+          chatMessages: [{ id: 'm1', role: 'model', content: 'A tale.', stat_delta: [{ key: 'hp', delta: -30 }] }]
         });
         return svc.agentHistory().flatMap(h => h.parts).filter(p => p.functionResponse).at(-1)?.functionResponse?.response;
       }
@@ -352,6 +352,16 @@ describe('FileAgentService — the story a conversation may read', () => {
     expect(await ask()).toMatchObject(NONE);
     openEditor(false);
     expect(await ask()).toMatchObject(NONE);
+  });
+
+  it('tells base stats while a world is made, none in follow-ups, and current ones once cleared', async () => {
+    const { svc, openEditor, ask } = setupConversation('foldStats');
+    const close = openEditor(true);
+    expect(await ask()).toEqual({ result: 'hp: 100' });
+    close();
+    expect(await ask()).toEqual({ result: expect.stringMatching(/^The current stat values cannot be told/) });
+    svc.clearHistory();
+    expect(await ask()).toEqual({ result: 'hp: 70' });
   });
 
   it('reads the open Book again once the conversation is cleared', async () => {

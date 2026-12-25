@@ -309,9 +309,10 @@ export class FileAgentService extends ReadOnlyAgent<ParsedAction, FileAgentConte
 
     this.abortController = new AbortController();
     this.isAgentRunning.set(true);
-    if (this.panelState.editChannel()?.isNewWorld) this.isNewWorldConversation = true;
+    const isMakingWorld = !!this.panelState.editChannel()?.isNewWorld;
+    if (isMakingWorld) this.isNewWorldConversation = true;
     // Settled before any await: starting the world lifts the flag, while `input` still holds the other Book's messages.
-    const chatMessages = this.isNewWorldConversation ? [] : input.chatMessages;
+    const chatMessages = isMakingWorld ? [] : this.isNewWorldConversation ? undefined : input.chatMessages;
     // generatedTokenCount / generatedChunkCount / promptProgress get reset
     // per-turn at the top of BaseToolCallAgent.processAgentTurn.
     this.agentLogs.update(logs => [...logs, { role: 'user', text: prompt, type: 'info' }]);
