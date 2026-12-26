@@ -13,7 +13,7 @@ export class MonacoLoaderService {
         const monaco = await import('monaco-editor');
         window.MonacoEnvironment = {
             getWorkerUrl: (_moduleId: string, label: string) => {
-                const base = '/assets/monaco/esm/vs';
+                const base = new URL('assets/monaco/esm/vs', this.doc.baseURI).href;
                 if (label === 'json') return `${base}/language/json/json.worker.js`;
                 if (label === 'css' || label === 'scss' || label === 'less') return `${base}/language/css/css.worker.js`;
                 if (label === 'html' || label === 'handlebars' || label === 'razor') return `${base}/language/html/html.worker.js`;
