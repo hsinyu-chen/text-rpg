@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
 import { MatSnackBar } from '@angular/material/snack-bar';
+import enScript from '../../../../public/assets/system_files/en/postprocess_template.js' with { loader: 'text' };
+import enLocalScript from '../../../../public/assets/system_files/en/profiles/local/postprocess_template.js' with { loader: 'text' };
 import zhScript from '../../../../public/assets/system_files/zh-tw/postprocess_template.js' with { loader: 'text' };
 import zhLocalScript from '../../../../public/assets/system_files/zh-tw/profiles/local/postprocess_template.js' with { loader: 'text' };
 import { GameStateService } from './game-state.service';
@@ -57,5 +59,16 @@ describe('PostProcessorService', () => {
                 expect(storyOf(story)).toBe(story);
             }
         );
+    });
+
+    describe.each([['en', enScript], ['en local', enLocalScript], ['zh-tw', zhScript], ['zh-tw local', zhLocalScript]])('the %s script and the scene header', (_, shipped) => {
+        it.each([
+            ['[1000年 / 旅店 / 程楊宗]他推開門。', '[1000年 / 旅店 / 程楊宗]\n他推開門。'],
+            ['[1000年 / 旅店 / 程楊宗[阿宗](清醒), 王如花[阿花]]他推開門。', '[1000年 / 旅店 / 程楊宗[阿宗](清醒), 王如花[阿花]]\n他推開門。'],
+            ['[1000年 / 旅店 / 程楊宗[阿宗](清醒)]\n\n他推開門。', '[1000年 / 旅店 / 程楊宗[阿宗](清醒)]\n\n他推開門。']
+        ])('puts the story of %j on its own line', (story, separated) => {
+            script.set(shipped);
+            expect(TestBed.inject(PostProcessorService).process({ ...FIELDS, story }).story).toBe(separated);
+        });
     });
 });

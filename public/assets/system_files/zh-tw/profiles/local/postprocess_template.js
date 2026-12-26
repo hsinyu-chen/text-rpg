@@ -68,7 +68,7 @@ processedWorld = processedWorld.map(applyReplacements);
 
 // 2. 故事格式修正：確保 story 開頭的 header [日期/地點/人物] 後有換行
 // 考慮到開頭可能有 <CREATIVE FICTION CONTEXT> 前綴
-processedStory = processedStory.replace(/^(<[^>]+>\s*)?(\[[^\]]+\])([^\n])/, (match, prefix, header, nextChar) => {
+processedStory = processedStory.replace(/^(<[^>]+>\s*)?(\[(?:[^[\]]|\[[^[\]]*\])+\])([^\n])/, (match, prefix, header, nextChar) => {
   return (prefix || '') + header + '\n' + nextChar;
 });
 
