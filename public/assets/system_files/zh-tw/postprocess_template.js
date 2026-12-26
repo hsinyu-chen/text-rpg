@@ -15,7 +15,8 @@ const { story, summary, character_log, inventory_log, quest_log, world_log } = r
 
 // 2. 安全術語替換 (常犯錯且可安全替換的用語)
 const safeReplacements = [
-  [/當前/g, '目前'],
+  // 「正當前方」「應當前往」「大敵當前」裡的「當前」不是「目前」，不換
+  [/(?<![正應適相敵])當前(?![方往面來])/g, '目前'],
   [/數據/g, '資料'],
   [/信息/g, '訊息'],
   [/用戶/g, '使用者'],
