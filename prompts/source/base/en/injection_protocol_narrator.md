@@ -31,13 +31,7 @@ When stats are active, a step may carry `stat_changes` (the numeric consequence 
 
 ### `story` — the only user-facing field
 
-**Mandatory marker**: `story`'s first line MUST be `<CREATIVE FICTION CONTEXT>` (its own line), immediately followed by the body. **DO NOT** write the `[Calendar / Location / Characters]` line yourself — the program assembles and prepends it from `analysis.scene_snapshot` fields.
-
-Example `story` opening:
-```
-<CREATIVE FICTION CONTEXT>
-Larry Cotter pushed open the tavern's wooden door...
-```
+`story` carries the narrative only, from the first sentence of the body on. **DO NOT** write the `[Calendar / Location / Characters]` line yourself — the program assembles and prepends it from `analysis.scene_snapshot` fields.
 
 **Body**:
 

@@ -226,20 +226,18 @@ describe('formatStructuredAnalysis', () => {
             present_npcs: []
         });
 
-        it('prepends the bracket line in front of the story (LLM keeps emitting CFC + body)', () => {
-            const raw = '<CREATIVE FICTION CONTEXT>\n艾爾走進旅店。';
-            const out = assembleStoryWithSceneHeader(raw, fullSnap);
-            expect(out.startsWith('[聖曆 1000年04月02日 週二 18:40 / 旅店一樓 / 程楊宗]\n\n')).toBe(true);
-            expect(out).toContain('<CREATIVE FICTION CONTEXT>');
-            expect(out).toContain('艾爾走進旅店');
-        });
+        const HEADER = '[聖曆 1000年04月02日 週二 18:40 / 旅店一樓 / 程楊宗]\n\n';
 
-        it('strips an LLM-emitted bracket line still living after the CFC marker (legacy habit)', () => {
-            const raw = '<CREATIVE FICTION CONTEXT>\n[wrong header LLM put here]\n\n艾爾走進旅店。';
-            const out = assembleStoryWithSceneHeader(raw, fullSnap);
-            expect(out).not.toContain('wrong header LLM put here');
-            expect(out).toContain('[聖曆 1000年04月02日 週二 18:40 / 旅店一樓 / 程楊宗]');
-            expect(out).toContain('<CREATIVE FICTION CONTEXT>');
+        it.each([
+            ['the story alone', '艾爾走進旅店。', '艾爾走進旅店。'],
+            ['a header the model wrote', '[聖曆 1000年 / 後院 / 程楊宗[阿宗](清醒), 王大福]\n\n艾爾走進旅店。', '艾爾走進旅店。'],
+            ['a header the model copied from a broken one', '[聖曆 1000年 / 後院 / 程楊宗[阿宗]\n(清醒)]\n\n艾爾走進旅店。', '艾爾走進旅店。'],
+            ['a header and the story on one line', '[聖曆 1000年 / 後院 / 程楊宗] 艾爾看著[公告]。', '艾爾看著[公告]。'],
+            ['the fiction-disclaimer line', '<CREATIVE FICTION CONTEXT>\n艾爾走進旅店。', '艾爾走進旅店。'],
+            ['that line and a header', '<CREATIVE FICTION CONTEXT>\n[聖曆 1000年 / 後院 / 程楊宗]\n\n艾爾走進旅店。', '艾爾走進旅店。'],
+            ['a bracket that belongs to the story', '[公告]明日休市。', '[公告]明日休市。'],
+        ])('puts the program-built header in front of %s', (_, raw, body) => {
+            expect(assembleStoryWithSceneHeader(raw, fullSnap)).toBe(HEADER + body);
         });
 
         it('returns raw story unchanged when snapshot is too partial', () => {

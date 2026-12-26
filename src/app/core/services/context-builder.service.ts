@@ -12,6 +12,7 @@ import { GAME_INTENTS, STORY_INTENTS } from '../constants/game-intents';
 import { IdealStrength, StructuredAnalysis } from '../constants/engine-protocol-structured';
 import { applyIntentTag, buildResolverUserMessage, buildNarratorUserMessage, resolveStatsSection, escapeSlots } from './turn-engines/build-context-utils';
 import { stripSystemMainMarker } from './profile-compat';
+import { stripFictionDisclaimer } from '@app/core/utils/fiction-disclaimer.util';
 import { extractSceneHeader } from '@app/core/utils/scene-header.util';
 import { ParsedStats, StatValues } from '../models/stats.types';
 import { parseStats, buildStatBaseline } from './stats/stats-yaml.util';
@@ -135,7 +136,7 @@ export class ContextBuilderService {
      * Constructs the JSON payload that will be sent to the Gemini API for preview purposes.
      */
     public getPreviewPayload(ctx: BuildContext, userText: string, options?: { intent?: string }) {
-        const userMsgContent = (options?.intent || '') + this.stripSavePoints(userText);
+        const userMsgContent = (options?.intent || '') + this.stripMarkers(userText);
 
         const history = this.getLLMHistory(ctx); // This is the history BEFORE the new message
         const finalUserText = this.wrapUserMessage(userMsgContent, history);
@@ -289,14 +290,14 @@ export class ContextBuilderService {
                     if (p.text && p.text.startsWith(LLM_MARKERS.SYSTEM_RULE_SEPARATOR)) return;
 
                     if (p.text) {
-                        parts.push({ ...p, text: this.stripSavePoints(p.text) });
+                        parts.push({ ...p, text: this.stripMarkers(p.text) });
                     } else {
                         parts.push({ ...p });
                     }
                 });
             }
             if (parts.length === 0 && m.content) {
-                parts.push({ text: this.stripSavePoints(m.content) });
+                parts.push({ text: this.stripMarkers(m.content) });
             }
 
             if (m.id) {
@@ -406,7 +407,7 @@ export class ContextBuilderService {
             if (m.summary) stateUpdates.push(`summary: ${m.summary}`);
         } else {
             // For system/save, use the actual content/story
-            if (m.content) stateUpdates.push(`story: ${this.stripSavePoints(m.content)}`);
+            if (m.content) stateUpdates.push(`story: ${this.stripMarkers(m.content)}`);
         }
         if (m.inventory_log && m.inventory_log.length > 0) {
             stateUpdates.push(`inventory_log:${JSON.stringify(m.inventory_log)}`);
@@ -436,9 +437,10 @@ export class ContextBuilderService {
         });
     }
 
-    private stripSavePoints(text: string): string {
+    /** The text without the save-point markers and the opening line that stored stories may carry. */
+    private stripMarkers(text: string): string {
         if (!text) return '';
-        return text.replace(/<possible save point>/gi, '');
+        return stripFictionDisclaimer(text).replace(/<possible save point>/gi, '');
     }
 
     /**

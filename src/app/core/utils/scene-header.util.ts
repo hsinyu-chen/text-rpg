@@ -22,6 +22,9 @@ const SCENE_HEADER_RE = /\[\s*[^\]]*\d+[^\]]*\]/;
 // put a space between `T` and the timestamp body.
 const TIME_MARKER_GLOBAL_RE = /\[T\s*([^\]]+)\]/g;
 
+/** Pattern source of one `[…]`; a character's alias in the scene header stands in brackets of its own (`Name[alias]`), and stored headers may be broken after it. */
+export const BRACKETED = String.raw`\[(?:[^[\]]|\[[^[\]\n]*\])*\]`;
+
 /** First `[…]` bracket containing ASCII digit, or '' when absent. */
 export function extractBaseSceneHeader(content: string | undefined): string {
   return content?.match(SCENE_HEADER_RE)?.[0] ?? '';

@@ -31,13 +31,7 @@
 
 ### `story` — 唯一面向使用者的內容
 
-**強制標記**：`story` 第一行必須是 `<CREATIVE FICTION CONTEXT>`（獨立一行），緊接劇情正文。**禁止**自己寫 `[曆法 年月日 / 地點 / 角色們]` 那行——程式會用 `analysis.scene_snapshot` 各欄位自動組裝並 prepend 到正文最前面。
-
-範例 `story` 開頭：
-```
-<CREATIVE FICTION CONTEXT>
-程楊宗推開酒館的木門...
-```
+`story` 只寫劇情，從第一句正文開始。**禁止**自己寫 `[曆法 年月日 / 地點 / 角色們]` 那行——程式會用 `analysis.scene_snapshot` 各欄位自動組裝並 prepend 到正文最前面。
 
 **正文**：
 

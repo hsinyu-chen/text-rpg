@@ -43,7 +43,7 @@ export const getNarratorSchema = (lang = 'default'): Schema => {
         properties: {
             story: {
                 type: 'string',
-                description: 'User-facing scene prose. Must include the mandatory <CREATIVE FICTION CONTEXT> + bracketed header, then narration of every step in order, quoting NpcReaction.dialogue verbatim wherever non-empty. When the truncated analysis ends in a breaks_ideal=true step, narration stops at that step\'s consequence — no "he was about to say X" prose, no smuggling of dropped steps.'
+                description: 'User-facing scene prose, from the first sentence of the body on, without the scene header. Narrates every step in order, quoting NpcReaction.dialogue verbatim wherever non-empty. When the truncated analysis ends in a breaks_ideal=true step, narration stops at that step\'s consequence — no "he was about to say X" prose, no smuggling of dropped steps.'
             },
             summary: { type: 'string', description: responseSchema.summary },
             character_log: { type: 'array', items: { type: 'string' }, description: responseSchema.character },

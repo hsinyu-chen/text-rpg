@@ -9,6 +9,7 @@ import type {
     ToolExecutionResult,
 } from '../agent-runner.types';
 import type { ChatMessage } from '@app/core/models/types';
+import { stripFictionDisclaimer } from '@app/core/utils/fiction-disclaimer.util';
 import { clampInt } from './tool-helpers';
 
 /**
@@ -110,6 +111,12 @@ function listChatMessages(args: ListChatMessagesArgs, context: ChatReadContext):
     };
 }
 
+/** What an agent reads of one text field. */
+function textOf(m: ChatMessage, field: Exclude<ChatReadField, 'logs'>): string {
+    const text = m[field] ?? '';
+    return field === 'content' ? stripFictionDisclaimer(text) : text;
+}
+
 function searchChatMessages(args: SearchChatMessagesArgs, context: ChatReadContext): ToolExecutionResult {
     const chat = requireChat(context);
     if (!Array.isArray(chat)) return chat as ToolExecutionResult;
@@ -149,8 +156,8 @@ function searchChatMessages(args: SearchChatMessagesArgs, context: ChatReadConte
         const perMessageHits: Hit[] = [];
         let totalMessageHits = 0;
         for (const field of fieldsForScope) {
-            const raw = (m as unknown as Record<string, unknown>)[field];
-            if (typeof raw !== 'string' || raw.length === 0) continue;
+            const raw = textOf(m, field);
+            if (!raw) continue;
             regex.lastIndex = 0;
             let match: RegExpExecArray | null;
             while ((match = regex.exec(raw)) !== null) {
@@ -241,10 +248,8 @@ function readChatMessage(args: ReadChatMessageArgs, context: ChatReadContext): T
                 if (m.quest_log?.length) logs.quest = m.quest_log;
                 r.logs = logs;
             } else {
-                const v = (m as unknown as Record<string, unknown>)[f];
-                if (typeof v === 'string' && v.length > 0) {
-                    (r as unknown as Record<string, unknown>)[f] = v;
-                }
+                const text = textOf(m, f);
+                if (text) r[f] = text;
             }
         }
         return r;

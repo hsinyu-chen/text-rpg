@@ -5,6 +5,7 @@ import { ChatHistoryService } from './chat-history.service';
 import { AppConfigStore } from './app-config-store';
 import { LOCALES } from '../constants/locales';
 import { getAdultDeclaration, getEngineStrings, getSectionHeaders } from '../constants/engine-protocol';
+import { stripFictionDisclaimer } from '../utils/fiction-disclaimer.util';
 
 export type LocalBootResult =
     | { bootedLocally: true }
@@ -72,7 +73,7 @@ export class SceneBootService {
     private extractLastScene(content: string): string {
         const regex = /(?:^|\n)(?:[#*_\s]*last[_-]?scene[#*_\s]*[:：]?\s*)([\s\S]*)$/i;
         const match = content.match(regex);
-        return match?.[1]?.trim() ?? '';
+        return stripFictionDisclaimer(match?.[1]?.trim() ?? '');
     }
 
     private extractStartScene(content: string, langId: string): string {

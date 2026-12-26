@@ -266,7 +266,7 @@ const keyObjectSchema: Schema = {
 
 const sceneSnapshotSchema: Schema = {
     type: 'object',
-    description: 'Scene status at the moment this turn ends. Mirrors 1-call markdown\'s 【現況盤點】 block. The program assembles the user-facing scene header (<CREATIVE FICTION CONTEXT> line) from these fields, so emit complete values — do NOT write the header line yourself in story.',
+    description: 'Scene status at the moment this turn ends. Mirrors 1-call markdown\'s 【現況盤點】 block. The program assembles the user-facing scene header from these fields, so emit complete values — do NOT write the header line yourself in story.',
     properties: {
         date_in_world: {
             type: 'string',

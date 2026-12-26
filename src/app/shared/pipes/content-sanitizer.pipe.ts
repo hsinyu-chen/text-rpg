@@ -1,4 +1,5 @@
 import { Pipe, PipeTransform } from '@angular/core';
+import { stripFictionDisclaimer } from '@app/core/utils/fiction-disclaimer.util';
 
 /**
  * Unified content sanitizer pipe that strips various markers and tags from LLM output.
@@ -7,18 +8,13 @@ import { Pipe, PipeTransform } from '@angular/core';
  * Current operations:
  * - Strips <possible save point> tags
  * - Strips intent tags at start (e.g. <行動意圖>, <系統>, <存檔>, <繼續>)
- * - Strips fictional context disclaimer prefix (anti-guardrail measure)
+ * - Strips the fiction-disclaimer line that stored stories may open with
  */
 @Pipe({
     name: 'sanitize',
     standalone: true
 })
 export class ContentSanitizerPipe implements PipeTransform {
-    // Fictional context disclaimer pattern (jailbreak signal output by model, stripped before display).
-    // Matches the marker either at the very start, or right after a program-prepended bracketed
-    // scene-header line `[date / location / chars]\n` — preserving that bracket via $1.
-    private static readonly FICTION_DISCLAIMER_PATTERN = /^(\[[^\]]*\]\s*)?<CREATIVE FICTION CONTEXT>\s*/i;
-
     // Save point marker pattern
     private static readonly SAVE_POINT_PATTERN = /<possible save point>/gi;
 
@@ -28,10 +24,7 @@ export class ContentSanitizerPipe implements PipeTransform {
     transform(value: string | null | undefined, options?: SanitizeOptions): string {
         if (!value) return '';
 
-        let result = value;
-
-        // Strip the CFC jailbreak marker, preserving any program-prepended bracket line ($1).
-        result = result.replace(ContentSanitizerPipe.FICTION_DISCLAIMER_PATTERN, '$1');
+        let result = stripFictionDisclaimer(value);
 
         // Strip save point markers (always applied)
         result = result.replace(ContentSanitizerPipe.SAVE_POINT_PATTERN, '');

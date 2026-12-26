@@ -83,7 +83,7 @@ mcp__dev-bridge__read_message { "id": "<id>", "fields": ["content"] }
 
 `read_message` returns only the requested heavy fields (`content` / `analysis` / `thought`; all
 three when `fields` is omitted). `not_found` comes back if the id isn't in the active history.
-`content` is the full scene (incl. the `<CREATIVE FICTION CONTEXT>` header); `analysis` is the
+`content` is the full scene, opening with its `[date / location / characters]` header; `analysis` is the
 resolver pass (【現況盤點】/【動作N】/【全場景N】/【事件】 etc); `thought` is the model's CoT.
 
 ### Reload the running app

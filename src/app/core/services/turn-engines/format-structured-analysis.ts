@@ -11,7 +11,9 @@ import {
 import { AppLocale } from '@app/core/constants/locales/locale.interface';
 import { getLocale } from '@app/core/constants/locales';
 import { StatChange } from '@app/core/models/stats.types';
+import { stripFictionDisclaimer } from '@app/core/utils/fiction-disclaimer.util';
 import { convertLatexToSymbols } from '@app/core/utils/latex.util';
+import { BRACKETED } from '@app/core/utils/scene-header.util';
 
 type TraceLabels = AppLocale['analysisTrace'];
 
@@ -137,11 +139,6 @@ export function formatResolverIntent(idealOutcome: string | null | undefined, id
  * Builds the bracketed scene-header line `[<date> <time> / <location> / <chars>]`
  * from a (possibly partial) scene_snapshot. Returns empty string when the
  * minimum fields (date_in_world / time_hhmm / location) are not yet populated.
- *
- * Note: this does NOT include the `<CREATIVE FICTION CONTEXT>` marker. The
- * marker is a jailbreak signal that MUST be emitted by the LLM itself at the
- * start of `story`; the program only inserts the bracketed line right after it.
- * See {@link assembleStoryWithSceneHeader}.
  */
 export function buildSceneHeaderLine(snap: Partial<SceneSnapshot> | null | undefined): string {
     if (!snap) return '';
@@ -165,29 +162,34 @@ export function buildSceneHeaderLine(snap: Partial<SceneSnapshot> | null | undef
     return convertLatexToSymbols(`[${date} ${time} / ${location} / ${charsLine}]`);
 }
 
+/** What a story may open with where the model wrote the header line itself. */
+const OPENING_BRACKET = new RegExp(String.raw`^\s*${BRACKETED}\s*`);
+
+/** The story without the fiction-disclaimer line, which copies of older prompts still ask for, and without a `[date / location / characters]` line of the model's own. */
+function storyBody(rawStory: string): string {
+    const story = stripFictionDisclaimer(rawStory);
+    const opening = OPENING_BRACKET.exec(story)?.[0] ?? '';
+    return opening.split('/').length > 2 ? story.slice(opening.length) : story;
+}
+
 /**
- * Prepends the program-built bracketed scene-header line to the LLM-emitted
- * `story`. The LLM owns the `<CREATIVE FICTION CONTEXT>` jailbreak marker
- * (must come from the LLM's first output token); the program owns the
- * structured header line. Final shape:
+ * Puts the program-built scene-header line in front of the LLM-emitted
+ * `story`, in place of a header the model wrote itself:
  *
  * ```
  * [<date> <time> / <location> / <chars>]
- * <CREATIVE FICTION CONTEXT>
+ *
  * <body...>
  * ```
  *
  * If the snapshot is too partial to build a bracket, returns the raw story
- * untouched. Any LLM-emitted bracketed line still living in the body (just
- * after the CFC marker, from older saved-state habits) is stripped so the
- * program-emitted bracket remains the single source of truth.
+ * untouched.
  */
 export function assembleStoryWithSceneHeader(rawStory: string, snap: Partial<SceneSnapshot> | null | undefined): string {
     const inner = buildSceneHeaderLine(snap);
     if (!inner) return rawStory;
 
-    const cleaned = rawStory.replace(/(<CREATIVE FICTION CONTEXT>\s*)\[[^\]]*\]\s*/i, '$1');
-    return `${inner}\n\n${cleaned}`;
+    return `${inner}\n\n${storyBody(rawStory)}`;
 }
 
 /** Removes a single trailing period (CJK or ASCII) so the segment-joining `。` doesn't produce `。。`. */

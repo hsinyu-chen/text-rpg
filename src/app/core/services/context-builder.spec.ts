@@ -81,6 +81,15 @@ describe('ContextBuilderService', () => {
             expect(builder.getLLMHistory(emptyCtx())).toEqual([]);
         });
 
+        it.each([['recent', 'full'], ['summarized', 'summarized']] as const)('sends a %s stored story without its fiction-disclaimer line', (_, contextMode) => {
+            const header = '[聖曆 1000年 18:40 / 旅店一樓 / 程楊宗[阿宗](清醒)]';
+            const stored = modelMsg(`${header}\n\n<CREATIVE FICTION CONTEXT>\n他推開門。`);
+            const messages = [stored, ...Array.from({ length: 12 }, (_, i) => modelMsg(`第${i}回`, { summary: '走路' }))];
+            const sent = JSON.stringify(builder.getLLMHistory(emptyCtx({ messages, contextMode })));
+            expect(sent).not.toContain('CREATIVE FICTION CONTEXT');
+            if (contextMode === 'full') expect(sent).toContain(`${header}\\n\\n他推開門。`);
+        });
+
         it('passes through messages in full mode without summary blocks', () => {
             const ctx = emptyCtx({
                 messages: [

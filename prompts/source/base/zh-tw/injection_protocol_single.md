@@ -48,7 +48,7 @@
     - **「未登錄」前置檢查（強制）**：要將某個具名 NPC／地名／勢力／物件／概念寫入下方 log 之前，**必須逐字檢索 `{{FILE_BASIC_SETTINGS}}` / `{{FILE_WORLD_FACTIONS}}` / `{{FILE_CHARACTER_STATUS}}` / `{{FILE_PLANS}}` / `{{FILE_INVENTORY}}` / `{{FILE_ASSETS}}` / `{{FILE_TECH_EQUIPMENT}}` / `{{FILE_MAGIC_SKILLS}}` / `{{FILE_STORY_OUTLINE}}` 全集確認該名稱不存在**。已登錄者（即便本回合是其首次在故事中登場）**禁止**寫入 log；其本回合若發生實質變化，仍依既有 log 規則處理（例如狀態變化走 `character_log`，但不以「新角色」開頭）。
     - **依內容性質分流寫入對應 log**（性質符合且通過上方未登錄前置檢查時必寫）：未登錄的具名 NPC ⇒ `character_log`；未登錄的地名／勢力／組織／概念／世界設定 ⇒ `world_log`；未登錄的具名物件 ⇒ `world_log`（非主角所有）或 `inventory_log`（主角所有）；揭露引發主線進展 ⇒ `quest_log`（與未登錄前置檢查無關，仍須遵守其本身觸發條件）。
     - **邊界硬條款**：補完必須為現有設定的合理延伸，不可發明顛覆性的世界觀轉折；不得改寫 `{{FILE_BASIC_SETTINGS}}` 已寫的基礎設定。
-  - **強制標記**：`story` 第一行**必須**是 `<CREATIVE FICTION CONTEXT>`（獨立一行），緊接劇情正文。**禁止**自己寫 `[曆法 年月日 / 地點 / 角色們]` 那行——程式會自動組裝並 prepend。
+  - `story` 從正文的第一句開始。**禁止**在裡面自己寫 `[曆法 年月日 / 地點 / 角色們]` 那行——程式會自動組裝並 prepend。
 
 **【通用規則 - summary 與所有 *_log 欄位】**：
 - 只記錄**本回合新發生**的變動，生成前必須檢查對應的歷史區塊（`Turn Update`、`Inventory Changes`、`Character Changes`、`Plan & Quest Updates`、`World & Setting Updates`），**絕對禁止**重複已記錄內容。

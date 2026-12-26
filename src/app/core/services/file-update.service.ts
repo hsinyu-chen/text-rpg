@@ -2,6 +2,7 @@ import { Injectable, inject } from '@angular/core';
 import { FileSystemService } from './file-system.service';
 import { getCoreFilenames } from '../constants/engine-protocol';
 import { LOCALES } from '../constants/locales';
+import { stripFictionDisclaimer } from '../utils/fiction-disclaimer.util';
 import {
     findContextLine as matcherFindContextLine,
     findInsertionPoint as matcherFindInsertionPoint,
@@ -25,8 +26,7 @@ export class FileUpdateService {
      */
     generateLastSceneHunk(storyContent: string, lang = 'default'): FileUpdate {
         const names = getCoreFilenames(lang);
-        const cleanedContent = storyContent
-            .replace(/^(\[[^\]]*\]\s*)?<CREATIVE FICTION CONTEXT>\s*/i, '$1')
+        const cleanedContent = stripFictionDisclaimer(storyContent)
             .replace(/<possible save point>/gi, '')
             .trim();
         return {
