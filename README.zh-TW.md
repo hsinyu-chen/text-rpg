@@ -669,4 +669,8 @@ New Game 對話框的 **Generate** 分頁可讓您不依賴預設劇本，透過
 
 ## 授權協議
 
-本專案採用 **GNU Affero General Public License v3.0 (AGPL-3.0)** 進行授權 - 詳見 [LICENSE](LICENSE) 檔案。
+Copyright (C) 2026 hsinyu.chen
+
+本專案是自由軟體，採用 **GNU Affero General Public License** 第 3 版，或你選擇的任何更新版本（`AGPL-3.0-or-later`）。你可以照它的條款再發布或修改，本專案不提供任何擔保。全文在 [LICENSE](LICENSE)。
+
+內附的芫荽（Iansui）字型採用 [SIL Open Font License 1.1](src/fonts/Iansui-OFL.txt)。

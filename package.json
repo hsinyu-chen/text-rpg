@@ -8,6 +8,7 @@
     "start:pwa": "npm run build && node tools/dev-cert.cjs && node tools/serve-dist.cjs",
     "prebuild": "npm run prompts:build && npm run hints:build",
     "build": "ng build",
+    "postbuild": "node tools/license-texts.mjs",
     "prewatch": "npm run prompts:build && npm run hints:build",
     "watch": "ng build --watch --configuration development",
     "tauri": "tauri",

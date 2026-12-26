@@ -16,6 +16,7 @@ import { LLMProviderRegistryService } from '@app/core/services/llm-provider-regi
 import { LLMConfigService } from '@app/core/services/llm-config.service';
 import { LoadingService } from '@app/core/services/loading.service';
 import { SettingsSyncService } from '@app/core/services/settings-sync.service';
+import { COPYRIGHT, SOURCE_CODE_URL } from '@app/core/constants/about';
 import { getLanguagesList } from '@app/core/constants/locales';
 import { UI_LOCALES, type InterfaceLanguageSetting, TranslatePipe } from '@app/core/i18n';
 import { LLMProfilesDialogComponent } from './llm-profiles-dialog.component';
@@ -46,6 +47,8 @@ import { AppAgentHintDirective } from '@app/core/services/agent-hints/agent-hint
   styleUrl: './settings-dialog.component.scss'
 })
 export class SettingsDialogComponent {
+  protected readonly copyright = COPYRIGHT;
+  protected readonly sourceCodeUrl = SOURCE_CODE_URL;
   private dialogRef = inject(MatDialogRef<SettingsDialogComponent>);
   private engine = inject(GameEngineService);
   state = inject(GameStateService);

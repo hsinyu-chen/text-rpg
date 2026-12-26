@@ -335,6 +335,19 @@
             </div>
         </div>
 
+        <div class="advanced-section">
+            <h3>{{ 'settings.about' | translate }}</h3>
+            <p class="hint-text">{{ copyright }}<br>{{ 'settings.aboutLicense' | translate }}</p>
+            <div class="button-row">
+                <a mat-stroked-button [href]="sourceCodeUrl" target="_blank" rel="noopener noreferrer">
+                    <mat-icon>code</mat-icon> {{ 'settings.sourceCode' | translate }}
+                </a>
+                <a mat-stroked-button href="licenses.txt" target="_blank" rel="noopener noreferrer">
+                    <mat-icon>description</mat-icon> {{ 'settings.licenseTexts' | translate }}
+                </a>
+            </div>
+        </div>
+
     </div>
 </mat-dialog-content>
 <mat-dialog-actions align="end">

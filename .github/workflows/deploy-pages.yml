@@ -38,7 +38,7 @@ jobs:
         run: npm run prompts:build
 
       - name: Build
-        run: npx ng build --base-href /text-rpg/
+        run: npm run build -- --base-href /text-rpg/
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v5

@@ -672,4 +672,8 @@ I offer you a blessing in the binary canticle for your journey:
 
 ## License
 
-This project is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** - see the [LICENSE](LICENSE) file for details.
+Copyright (C) 2026 hsinyu.chen
+
+This program is free software: you can redistribute it and/or modify it under the terms of the **GNU Affero General Public License** as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version (`AGPL-3.0-or-later`). It comes with no warranty. The full text is in [LICENSE](LICENSE).
+
+The Iansui font is under the [SIL Open Font License 1.1](src/fonts/Iansui-OFL.txt).
